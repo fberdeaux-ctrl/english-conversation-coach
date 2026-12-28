@@ -1,0 +1,71 @@
+import type { Conversation, ExportFile, Settings } from '../types';
+
+const SETTINGS_KEY = 'ecc:settings';
+const CONVERSATIONS_KEY = 'ecc:conversations';
+
+export const DEFAULT_SETTINGS: Settings = {
+  schemaVersion: 1,
+  apiKey: '',
+  model: 'mistral-small-latest',
+};
+
+export function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<Settings>;
+    return {
+      schemaVersion: 1,
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      model: parsed.model === 'mistral-large-latest' ? 'mistral-large-latest' : 'mistral-small-latest',
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function saveSettings(settings: Settings): void {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+export function loadConversations(): Conversation[] {
+  try {
+    const raw = localStorage.getItem(CONVERSATIONS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Conversation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveConversations(conversations: Conversation[]): void {
+  localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(conversations));
+}
+
+/**
+ * Construit l'export JSON. La cle API est EXCLUE dans tous les cas :
+ * seuls les reglages non sensibles (modele) sont inclus.
+ */
+export function buildExport(settings: Settings, conversations: Conversation[]): ExportFile {
+  return {
+    app: 'english-conversation-coach',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    settings: {
+      schemaVersion: 1,
+      model: settings.model,
+    },
+    conversations,
+  };
+}
+
+export function downloadExport(exportFile: ExportFile): void {
+  const blob = new Blob([JSON.stringify(exportFile, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `english-conversation-coach-export-${new Date().toISOString().slice(0, 10)}.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}

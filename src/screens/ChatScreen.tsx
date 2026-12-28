@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Conversation, Message, Settings } from '../types';
+import { completeChat, errorMessageFor, toApiMessages } from '../services/mistralService';
+import { parseCorrectionOnly, parseStructuredReply } from '../services/correctionParser';
+import { CORRECTION_RETRY_PROMPT, SYSTEM_PROMPT } from '../services/prompts';
+import MessageBubble from '../components/MessageBubble';
+import ErrorBanner from '../components/ErrorBanner';
+
+interface ChatScreenProps {
+  conversation: Conversation;
+  settings: Settings;
+  onUpdate: (conversation: Conversation) => void;
+  onBack: () => void;
+  onOpenSettings: () => void;
+}
+
+function titleFrom(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.length > 40 ? `${trimmed.slice(0, 40)}…` : trimmed;
+}
+
+export default function ChatScreen({ conversation, settings, onUpdate, onBack, onOpenSettings }: ChatScreenProps) {
+  const [input, setInput] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [conversation.messages.length, isLoading]);
+
+  const patchMessage = (messageId: string, patch: Partial<Message>): Conversation => ({
+    ...conversation,
+    updatedAt: new Date().toISOString(),
+    messages: conversation.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
+  });
+
+  const send = async () => {
+    const text = input.trim();
+    if (!text || isLoading) return;
+    if (!settings.apiKey) {
+      setError('Clé API manquante : configurez-la dans les Réglages.');
+      return;
+    }
+
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: text,
+      createdAt: new Date().toISOString(),
+    };
+    const history = [...conversation.messages, userMessage];
+    const title = conversation.messages.length === 0 ? titleFrom(text) : conversation.title;
+    onUpdate({
+      ...conversation,
+      title,
+      updatedAt: new Date().toISOString(),
+      messages: history,
+    });
+    setInput('');
+    setIsLoading(true);
+    setError(null);
+
+    try {
+      const raw = await completeChat(settings.apiKey, settings.model, toApiMessages(history, SYSTEM_PROMPT));
+      const parsed = parseStructuredReply(raw);
+      const assistantMessage: Message = {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: parsed.reply,
+        createdAt: new Date().toISOString(),
+      };
+      const updatedMessages = history.map((m) =>
+        m.id === userMessage.id
+          ? {
+              ...m,
+              correction: parsed.correction ?? undefined,
+              correctionUnavailable: parsed.correctionUnavailable,
+            }
+          : m,
+      );
+      onUpdate({
+        ...conversation,
+        title,
+        updatedAt: new Date().toISOString(),
+        messages: [...updatedMessages, assistantMessage],
+      });
+    } catch (e) {
+      setError(errorMessageFor(e));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const retryCorrection = async (messageId: string) => {
+    const target = conversation.messages.find((m) => m.id === messageId);
+    if (!target || retryingId) return;
+    setRetryingId(messageId);
+    setError(null);
+    try {
+      const raw = await completeChat(settings.apiKey, settings.model, [
+        { role: 'system', content: CORRECTION_RETRY_PROMPT },
+        { role: 'user', content: target.content },
+      ]);
+      const correction = parseCorrectionOnly(raw);
+      onUpdate(
+        patchMessage(messageId, {
+          correction: correction ?? undefined,
+          correctionUnavailable: correction ? false : true,
+        }),
+      );
+      if (!correction) {
+        setError("La correction reste indisponible pour ce message. Réessayez plus tard.");
+      }
+    } catch (e) {
+      setError(errorMessageFor(e));
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const corrections = conversation.messages.filter((m) => m.correction || m.correctionUnavailable);
+
+  return (
+    <div className="screen">
+      <header className="header">
+        <button className="button-secondary" onClick={onBack}>
+          ← Accueil
+        </button>
+        <h1 className="header-title">{conversation.title}</h1>
+        <button className="button-secondary" onClick={onOpenSettings}>
+          Réglages
+        </button>
+      </header>
+
+      {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
+
+      <div className="chat-layout">
+        <main className="chat-main">
+          <div className="message-list">
+            {conversation.messages.length === 0 && (
+              <p className="empty-state">
+                Écrivez votre premier message en anglais pour démarrer la conversation.
+              </p>
+            )}
+            {conversation.messages.map((message) => (
+              <MessageBubble
+                key={message.id}
+                message={message}
+                onRetryCorrection={retryCorrection}
+                retryingCorrectionId={retryingId}
+              />
+            ))}
+            {isLoading && <p className="loading-indicator">L'IA réfléchit…</p>}
+            <div ref={bottomRef} />
+          </div>
+
+          <div className="input-bar">
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              placeholder="Écrivez en anglais… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)"
+              rows={2}
+              disabled={isLoading}
+            />
+            <button className="button-primary" onClick={() => void send()} disabled={isLoading || !input.trim()}>
+              Envoyer
+            </button>
+          </div>
+        </main>
+
+        <aside className="corrections-panel">
+          <h2>Corrections ({corrections.length})</h2>
+          {corrections.length === 0 ? (
+            <p className="empty-state">Les corrections de vos messages apparaîtront ici.</p>
+          ) : (
+            corrections.map((m) => (
+              <MessageBubble
+                key={m.id}
+                message={m}
+                onRetryCorrection={retryCorrection}
+                retryingCorrectionId={retryingId}
+              />
+            ))
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
