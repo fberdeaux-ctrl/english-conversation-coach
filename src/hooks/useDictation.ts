@@ -7,6 +7,7 @@ import {
   type MicState,
   type SpeechRecognitionLike,
 } from '../services/speechRecognitionService';
+import { extractVoiceCommand } from '../services/voiceCommandService';
 
 interface DictationHandlers {
   /** Texte final cumulé de la session + texte intermédiaire courant, transmis séparément. */
@@ -14,6 +15,13 @@ interface DictationHandlers {
   onError: (message: string) => void;
   /** Notice informative (ex. relance automatique après interruption navigateur). null pour effacer. */
   onNotice?: (message: string | null) => void;
+  /** Commande vocale détectée dans un résultat final : texte nettoyé restant à envoyer. */
+  onCommand?: (textWithoutCommand: string) => void;
+}
+
+interface DictationOptions {
+  /** Commande vocale d'envoi (ex. « Stop », configurable dans les Réglages). */
+  command: string;
 }
 
 const RESTART_DELAY_MS = 300;
@@ -37,7 +45,7 @@ const RESTART_WINDOW_MS = 10_000;
  * - La transcription finale est cumulée dans finalTranscriptRef et survit
  *   aux redémarrages ; l'intermédiaire est affiché séparément.
  */
-export function useDictation(handlers: DictationHandlers) {
+export function useDictation(handlers: DictationHandlers, options: DictationOptions) {
   const [micState, setMicState] = useState<MicState>(
     isSpeechRecognitionSupported() ? 'inactive' : 'unsupported',
   );
@@ -47,6 +55,8 @@ export function useDictation(handlers: DictationHandlers) {
   const restartTimesRef = useRef<number[]>([]);
   const sessionIdRef = useRef(0);
   const finalTranscriptRef = useRef('');
+  const commandRef = useRef(options.command);
+  commandRef.current = options.command;
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
@@ -79,6 +89,43 @@ export function useDictation(handlers: DictationHandlers) {
       finalTranscriptRef.current = update.finalText;
       handlersRef.current.onTranscript(update.finalText, update.interimText);
       handlersRef.current.onNotice?.(null);
+
+      // Commande vocale : détectée UNIQUEMENT si un résultat final vient
+      // d'arriver (jamais sur les résultats intermédiaires).
+      let hasFinalResult = false;
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          hasFinalResult = true;
+          break;
+        }
+      }
+      if (!hasFinalResult) return;
+      const { detected, textWithoutCommand } = extractVoiceCommand(
+        finalTranscriptRef.current,
+        commandRef.current,
+      );
+      if (!detected) return;
+
+      // Arrêt immédiat du micro AVANT toute autre action :
+      // 1) l'intention d'écoute passe à false (block tout redémarrage) ;
+      // 2) le timer de relance éventuel est annulé ;
+      // 3) la session est invalidée (onend/onresult ultérieurs ignorés) ;
+      // 4) la reconnaissance est abortée.
+      shouldListenRef.current = false;
+      clearRestartTimer();
+      sessionIdRef.current++;
+      const current = recognitionRef.current;
+      recognitionRef.current = null;
+      if (current) {
+        try {
+          current.abort();
+        } catch {
+          // Instance déjà libérée.
+        }
+      }
+      setMicState('inactive');
+      handlersRef.current.onNotice?.(null);
+      handlersRef.current.onCommand?.(textWithoutCommand);
     };
 
     recognition.onerror = (event) => {

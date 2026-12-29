@@ -9,6 +9,7 @@ const settings: Settings = {
   voice: { voiceURI: 'uri-zira', name: 'Microsoft Zira', lang: 'en-US' },
   speechRate: 0.9,
   autoSpeak: true,
+  voiceCommand: 'Stop',
 };
 
 const conversations: Conversation[] = [
@@ -42,6 +43,7 @@ describe('buildExport', () => {
       voice: { voiceURI: 'uri-zira', name: 'Microsoft Zira', lang: 'en-US' },
       speechRate: 0.9,
       autoSpeak: true,
+      voiceCommand: 'Stop',
     });
     expect(JSON.stringify(exported)).not.toContain(settings.apiKey);
     expect(JSON.stringify(exported)).not.toContain('apiKey');
@@ -82,6 +84,7 @@ describe('loadSettings (migration des reglages Phase 2 vers Phase 3)', () => {
     expect(s.speechRate).toBe(0.9);
     expect(s.autoSpeak).toBe(true);
     expect(s.voice).toBeNull();
+    expect(s.voiceCommand).toBe('Stop');
     expect(s.model).toBe('mistral-large-latest');
     expect(s.apiKey).toBe('k');
     vi.unstubAllGlobals();

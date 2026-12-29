@@ -35,6 +35,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   const [notice, setNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const dictationBaseRef = useRef('');
+  const sendingRef = useRef(false);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -80,51 +81,19 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     [settings.voice, settings.speechRate],
   );
 
-  const { micState, start, stop, abort, resetError } = useDictation({
-    onTranscript: (finalText, interimText) => {
-      // Texte final cumulé (qui survit aux redémarrages) + intermédiaire
-      // affiché séparément. L'ensemble reste modifiable dans le champ :
-      // rien n'est envoyé sans clic sur « Envoyer ».
-      setInput(dictationBaseRef.current + finalText + interimText);
-    },
-    onError: (message) => setError(message),
-    onNotice: (message) => setNotice(message),
-  });
-
-  // Arrêt propre de la dictée et de la lecture à la destruction du composant
-  // (changement d'écran, fermeture, navigation).
-  useEffect(() => {
-    return () => {
-      abort();
-      stopSpeaking();
-    };
-  }, [abort]);
-
-  const startDictation = () => {
-    // Préserve le préfixe éventuellement présent dans le champ de saisie.
-    dictationBaseRef.current = input.length > 0 && !input.endsWith(' ') ? `${input} ` : input;
-    setError(null);
-    setNotice(null);
-    resetError();
-    start();
-  };
-
-  const patchMessage = (messageId: string, patch: Partial<Message>): Conversation => ({
-    ...conversation,
-    updatedAt: new Date().toISOString(),
-    messages: conversation.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
-  });
-
-  const send = async () => {
-    const text = input.trim();
-    if (!text || isLoading) return;
+  const send = async (textOverride?: string) => {
+    const text = (textOverride ?? input).trim();
+    // Garde-fou contre les doubles envois (double détection de commande,
+    // double clic, Entrée répétée…).
+    if (!text || isLoading || sendingRef.current) return;
     if (!settings.apiKey) {
       setError('Clé API manquante : configurez-la dans les Réglages.');
       return;
     }
+    sendingRef.current = true;
 
-    // Le mode continu reste actif après l'envoi : seul le clic sur
-    // « Arrêter » désactive l'écoute (voir useDictation).
+    // Le mode continu reste actif après un envoi manuel : seul le clic sur
+    // « Arrêter » (ou la commande vocale) désactive l'écoute (voir useDictation).
     stopReading();
     const userMessage: Message = {
       id: crypto.randomUUID(),
@@ -177,8 +146,63 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       setError(errorMessageFor(e));
     } finally {
       setIsLoading(false);
+      sendingRef.current = false;
     }
   };
+
+  const handleVoiceCommand = (textWithoutCommand: string) => {
+    const cleaned = textWithoutCommand.trim();
+    if (!cleaned) {
+      setNotice(`Dictez d'abord votre message, puis dites « ${settings.voiceCommand} » pour l'envoyer.`);
+      return;
+    }
+    setInput(cleaned);
+    if (isLoading || sendingRef.current) {
+      setNotice('Commande détectée. Message prêt : cliquez sur « Envoyer ».');
+      return;
+    }
+    setNotice('Commande détectée, message envoyé.');
+    void send(cleaned);
+  };
+
+  const { micState, start, stop, abort, resetError } = useDictation(
+    {
+      onTranscript: (finalText, interimText) => {
+        // Texte final cumulé (qui survit aux redémarrages) + intermédiaire
+        // affiché séparément. L'ensemble reste modifiable dans le champ :
+        // rien n'est envoyé sans clic sur « Envoyer » ou commande vocale.
+        setInput(dictationBaseRef.current + finalText + interimText);
+      },
+      onError: (message) => setError(message),
+      onNotice: (message) => setNotice(message),
+      onCommand: handleVoiceCommand,
+    },
+    { command: settings.voiceCommand },
+  );
+
+  // Arrêt propre de la dictée et de la lecture à la destruction du composant
+  // (changement d'écran, fermeture, navigation).
+  useEffect(() => {
+    return () => {
+      abort();
+      stopSpeaking();
+    };
+  }, [abort]);
+
+  const startDictation = () => {
+    // Préserve le préfixe éventuellement présent dans le champ de saisie.
+    dictationBaseRef.current = input.length > 0 && !input.endsWith(' ') ? `${input} ` : input;
+    setError(null);
+    setNotice(null);
+    resetError();
+    start();
+  };
+
+  const patchMessage = (messageId: string, patch: Partial<Message>): Conversation => ({
+    ...conversation,
+    updatedAt: new Date().toISOString(),
+    messages: conversation.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
+  });
 
   const retryCorrection = async (messageId: string) => {
     const target = conversation.messages.find((m) => m.id === messageId);

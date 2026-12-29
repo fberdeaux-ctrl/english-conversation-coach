@@ -4,6 +4,7 @@ const SETTINGS_KEY = 'ecc:settings';
 const CONVERSATIONS_KEY = 'ecc:conversations';
 
 export const DEFAULT_SPEECH_RATE = 0.9;
+export const DEFAULT_VOICE_COMMAND = 'Stop';
 
 export const DEFAULT_SETTINGS: Settings = {
   schemaVersion: 1,
@@ -12,6 +13,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voice: null,
   speechRate: DEFAULT_SPEECH_RATE,
   autoSpeak: true,
+  voiceCommand: DEFAULT_VOICE_COMMAND,
 };
 
 function sanitizeVoice(value: unknown): Settings['voice'] {
@@ -44,6 +46,10 @@ export function loadSettings(): Settings {
       voice: sanitizeVoice(parsed.voice),
       speechRate: sanitizeRate(parsed.speechRate),
       autoSpeak: typeof parsed.autoSpeak === 'boolean' ? parsed.autoSpeak : true,
+      voiceCommand:
+        typeof parsed.voiceCommand === 'string' && parsed.voiceCommand.trim().length > 0
+          ? parsed.voiceCommand
+          : DEFAULT_VOICE_COMMAND,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -84,6 +90,7 @@ export function buildExport(settings: Settings, conversations: Conversation[]): 
       voice: settings.voice,
       speechRate: settings.speechRate,
       autoSpeak: settings.autoSpeak,
+      voiceCommand: settings.voiceCommand,
     },
     conversations,
   };

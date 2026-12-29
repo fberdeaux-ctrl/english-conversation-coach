@@ -4,7 +4,7 @@ import { AVAILABLE_MODELS } from '../types';
 import { completeChat, errorMessageFor } from '../services/mistralService';
 import { pickDefaultVoice, speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
 import { useEnglishVoices } from '../hooks/useEnglishVoices';
-import { buildExport, downloadExport } from '../services/storageService';
+import { buildExport, DEFAULT_VOICE_COMMAND, downloadExport } from '../services/storageService';
 import { CONNECTION_TEST_PROMPT } from '../services/prompts';
 import ErrorBanner from '../components/ErrorBanner';
 
@@ -23,6 +23,7 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   const [voice, setVoice] = useState<VoicePreference | null>(settings.voice);
   const [speechRate, setSpeechRate] = useState(settings.speechRate);
   const [autoSpeak, setAutoSpeak] = useState(settings.autoSpeak);
+  const [voiceCommand, setVoiceCommand] = useState(settings.voiceCommand);
   const [testState, setTestState] = useState<'idle' | 'loading' | 'success'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -47,7 +48,15 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
             return found ? { voiceURI: found.voiceURI, name: found.name, lang: found.lang } : null;
           })()
         : null);
-    onSave({ schemaVersion: 1, apiKey: apiKey.trim(), model, voice: effectiveVoice, speechRate, autoSpeak });
+    onSave({
+      schemaVersion: 1,
+      apiKey: apiKey.trim(),
+      model,
+      voice: effectiveVoice,
+      speechRate,
+      autoSpeak,
+      voiceCommand: voiceCommand.trim() || DEFAULT_VOICE_COMMAND,
+    });
     setSaved(true);
     setError(null);
   };
@@ -84,7 +93,10 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
 
   const exportData = () => {
     downloadExport(
-      buildExport({ schemaVersion: 1, apiKey, model, voice, speechRate, autoSpeak }, conversations),
+      buildExport(
+        { schemaVersion: 1, apiKey, model, voice, speechRate, autoSpeak, voiceCommand },
+        conversations,
+      ),
     );
   };
 
@@ -198,6 +210,28 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
               onChange={(e) => setAutoSpeak(e.target.checked)}
             />
             <span>Lire automatiquement les réponses de l'IA (les corrections ne sont jamais lues)</span>
+          </label>
+        </section>
+
+        <section className="settings-section">
+          <h2>Dictée vocale</h2>
+          <p className="settings-help">
+            Commande prononcée en fin de dictée pour arrêter le micro et envoyer le message à l'IA.
+            « Stop » est un mot courant : un faux déclencheur est possible si vous terminez une phrase
+            par ce mot. Pour l'éviter, choisissez une commande plus longue, par exemple « Stop and send ».
+            La commande n'est détectée que dans les résultats finaux, jamais pendant que vous parlez.
+          </p>
+          <label className="field">
+            <span>Commande vocale d'envoi</span>
+            <input
+              type="text"
+              value={voiceCommand}
+              onChange={(e) => {
+                setVoiceCommand(e.target.value);
+                setSaved(false);
+              }}
+              placeholder="Stop"
+            />
           </label>
         </section>
 
