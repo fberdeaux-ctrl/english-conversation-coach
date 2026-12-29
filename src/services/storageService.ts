@@ -1,4 +1,5 @@
 import type { Conversation, ExportFile, Settings } from '../types';
+import { defaultTtsProvider } from './ttsConfig';
 
 const SETTINGS_KEY = 'ecc:settings';
 const CONVERSATIONS_KEY = 'ecc:conversations';
@@ -15,7 +16,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoSpeak: true,
   voiceCommand: DEFAULT_VOICE_COMMAND,
   autoResumeMic: true,
-  ttsProvider: 'browser',
+  ttsProvider: defaultTtsProvider(),
   mistralVoice: null,
 };
 
@@ -51,6 +52,7 @@ export function loadSettings(): Settings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
+    const rawProvider = (parsed as { ttsProvider?: unknown }).ttsProvider;
     return {
       schemaVersion: 1,
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
@@ -63,7 +65,14 @@ export function loadSettings(): Settings {
           ? parsed.voiceCommand
           : DEFAULT_VOICE_COMMAND,
       autoResumeMic: typeof parsed.autoResumeMic === 'boolean' ? parsed.autoResumeMic : true,
-      ttsProvider: parsed.ttsProvider === 'mistral' ? 'mistral' : 'browser',
+      // Migration : l'ancienne valeur « mistral » devient « voxtral » ; sans
+      // choix sauvegardé, le feature flag VITE_TTS_PROVIDER fait foi (défaut browser).
+      ttsProvider:
+        rawProvider === 'voxtral' || rawProvider === 'mistral'
+          ? 'voxtral'
+          : rawProvider === 'browser'
+            ? 'browser'
+            : defaultTtsProvider(),
       mistralVoice: sanitizeMistralVoice(parsed.mistralVoice),
     };
   } catch {

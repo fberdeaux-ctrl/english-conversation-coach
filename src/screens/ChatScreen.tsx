@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { Conversation, Message, Settings } from '../types';
 import { completeChat, errorMessageFor, toApiMessages } from '../services/mistralService';
 import { parseCorrectionOnly, parseStructuredReply } from '../services/correctionParser';
-import { speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
-import { generateSpeech, ttsErrorMessage } from '../services/mistralTtsService';
+import { stopSpeaking } from '../services/speechSynthesisService';
+import { speakText, defaultSpeakDeps } from '../services/speakText';
+import { getSpeakableText } from '../services/speechText';
+import { LatestRequestGate } from '../services/requestGate';
+import { DEFAULT_MISTRAL_VOICE } from '../services/mistralTtsService';
 import { AudioPlayer } from '../services/audioPlayer';
 import { canAutoResume } from '../services/autoResumePolicy';
 import type { MicState } from '../services/speechRecognitionService';
@@ -64,9 +67,11 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   // vient de la commande vocale) au moment de l'envoi. Conditionne la reprise
   // automatique après la réponse de l'IA.
   const voiceFlowRef = useRef(false);
-  // Identifiant de la réponse la plus récente : une ancienne utterance
-  // (annulée ou terminée tardivement) ne peut pas relancer le micro.
-  const responseIdRef = useRef(0);
+  // Garde anti-désordre : une ancienne réponse audio ne peut jamais démarrer
+  // après une action plus récente (nouvel envoi, stop, changement d'écran).
+  const requestGateRef = useRef(new LatestRequestGate());
+  // Annulation des requêtes audio en cours (fetch + lecture).
+  const abortAudioRef = useRef<AbortController | null>(null);
   const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const phaseRef = useRef<ConversationPhase>('idle');
@@ -81,6 +86,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     if (!audioPlayerRef.current) audioPlayerRef.current = new AudioPlayer();
     return audioPlayerRef.current;
   };
+  // speakText utilise le MÊME player que stopReading pour un arrêt immédiat.
+  const speakDeps = { ...defaultSpeakDeps, createPlayer: getAudioPlayer };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -93,11 +100,13 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     }
   };
 
+  /** Arrêt immédiat de toute lecture/requête audio + invalidation des reprises. */
   const stopReading = () => {
-    // Invalide les reprises en attente liées à la lecture en cours.
-    responseIdRef.current++;
+    requestGateRef.current.invalidate();
     clearResumeTimer();
-    stopSpeaking();
+    abortAudioRef.current?.abort();
+    abortAudioRef.current = null;
+    stopSpeaking(); // annule aussi speechSynthesis si le fallback est actif
     audioPlayerRef.current?.stop();
     setTtsStatus('idle');
     setAnalyser(null);
@@ -115,10 +124,11 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
    * En cas de refus du navigateur : bouton « Reprendre le micro », sans boucle.
    */
   const scheduleAutoResume = (responseId: number) => {
+    const gate = requestGateRef.current;
     clearResumeTimer();
     resumeTimerRef.current = setTimeout(() => {
       resumeTimerRef.current = null;
-      if (!mountedRef.current || responseId !== responseIdRef.current) return;
+      if (!mountedRef.current || !gate.isCurrent(responseId)) return;
       const stillInTurn = phaseRef.current === 'waitingForAI' || phaseRef.current === 'aiSpeaking';
       setPhase('idle');
       const allowed = canAutoResume({
@@ -126,7 +136,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
         voiceFlowActive: voiceFlowRef.current,
         mounted: mountedRef.current,
         pageVisible: document.visibilityState === 'visible',
-        responseIdCurrent: responseId === responseIdRef.current,
+        responseIdCurrent: gate.isCurrent(responseId),
         inTurn: stillInTurn,
       });
       if (!allowed) return;
@@ -143,123 +153,79 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   };
 
   /**
-   * Lecture d'une réponse selon le fournisseur audio choisi.
-   * responseId n'est fourni que pour les réponses du tour en cours (pas pour
-   * une réécoute manuelle) : seule une lecture à jour peut déclencher la
-   * reprise automatique du micro.
+   * Vocalise UNIQUEMENT le texte anglais de la réponse assistant (getSpeakableText
+   * exclut utilisateur, corrections, explanations françaises, libellés…).
+   * Le service central speakText gère les deux providers, le nettoyage du texte,
+   * la découpe en segments, l'annulation et le repli discret en cas d'erreur.
+   * responseId n'est fourni que pour les réponses du tour en cours : seule une
+   * lecture à jour peut déclencher la reprise automatique du micro.
    */
   const readAloud = (message: Message, responseId?: number) => {
-    if (settings.ttsProvider === 'mistral') {
-      void readAloudMistral(message, responseId);
-      return;
-    }
-    // Fournisseur « Navigateur » : speechSynthesis (chemin historique).
-    stopSpeaking();
-    audioPlayerRef.current?.stop();
-    setTtsStatus('idle');
-    setAnalyser(null);
-    setSpeakingId(message.id);
-    setSubtitleText(message.content);
-    setWordCharIndex(null);
-    setIsAudioPlaying(false);
-    speakEnglish(
-      message.content,
-      { voice: settings.voice, rate: settings.speechRate },
-      {
-        onStart: () => setIsAudioPlaying(true),
-        onEnd: () => {
-          setIsAudioPlaying(false);
-          setSpeakingId(null);
-          setSubtitleText(null);
-          setWordCharIndex(null);
-          if (responseId !== undefined && responseId === responseIdRef.current) {
-            scheduleAutoResume(responseId);
-          }
-        },
-        onError: () => {
-          setIsAudioPlaying(false);
-          setSpeakingId(null);
-          setSubtitleText(null);
-          setWordCharIndex(null);
-          setError('La lecture audio a échoué. Vérifiez les voix disponibles dans les Réglages.');
-          if (responseId !== undefined && responseId === responseIdRef.current) {
-            scheduleAutoResume(responseId);
-          }
-        },
-        onBoundary: (charIndex) => setWordCharIndex(charIndex),
-      },
-    );
-  };
+    const text = getSpeakableText(message);
+    if (!text) return;
 
-  /**
-   * Fournisseur « Mistral Voxtral » : MP3 généré par l'API via le proxy local,
-   * lu avec HTMLAudioElement + Web Audio (jamais speechSynthesis).
-   * - L'API ne fourni pas de timestamps : pas de surbrillance mot à mot,
-   *   le sous-titre complet reste affiché pendant toute la lecture.
-   * - Seule la fin NATURELLE (onEnded) peut planifier la reprise du micro.
-   * - Erreur ou annulation : message clair, proposal explicite de retour au
-   *   fournisseur « Navigateur », aucune reprise automatique, aucun basculement
-   *   silencieux et aucune boucle de nouvelles tentatives.
-   */
-  const readAloudMistral = async (message: Message, responseId?: number) => {
-    if (!settings.mistralVoice) {
-      setPhase('idle');
-      setError('Aucune voix Mistral sélectionnée : choisissez une voix dans les Réglages, ou repassez au fournisseur « Navigateur ».');
-      if (voiceFlowRef.current) setShowResumeButton(true);
-      return;
-    }
-    const player = getAudioPlayer();
-    player.stop(); // arrête l'audio précédent avant d'en commencer un nouveau
-    stopSpeaking();
+    const gate = requestGateRef.current;
+    const requestId = responseId ?? gate.begin();
+    // Annule la requête/lecture précédente (fetch AbortController + audio + TTS).
+    abortAudioRef.current?.abort();
+    const controller = new AbortController();
+    abortAudioRef.current = controller;
+
     setSpeakingId(message.id);
-    setSubtitleText(message.content);
-    setWordCharIndex(null);
+    setSubtitleText(message.content); // sous-titre = réponse anglaise complète
+    setWordCharIndex(null); // Voxtral ne fournit pas de timestamps : pas de mot-à-mot
     setIsAudioPlaying(false);
     setAnalyser(null);
-    setTtsStatus('generating');
+    setTtsStatus('idle');
     setError(null);
-    try {
-      const blob = await generateSpeech(message.content, settings.mistralVoice.id, 'en');
-      // Une réponse plus récente est arrivée pendant la génération : on abandonne.
-      if (!mountedRef.current || (responseId !== undefined && responseId !== responseIdRef.current)) return;
-      await player.play(blob, {
-        onPlay: () => {
-          setTtsStatus('playing');
-          setIsAudioPlaying(true);
-          setAnalyser(player.getAnalyser());
+
+    void speakText(
+      text,
+      {
+        provider: settings.ttsProvider,
+        browserVoice: settings.voice,
+        speechRate: settings.speechRate,
+        voxtralVoiceId: (settings.mistralVoice ?? DEFAULT_MISTRAL_VOICE).id,
+        signal: controller.signal,
+        isCurrent: () => gate.isCurrent(requestId),
+        handlers: {
+          onGenerating: () => setTtsStatus('generating'),
+          onPlay: (analyserNode) => {
+            setIsAudioPlaying(true);
+            setAnalyser(analyserNode);
+            setTtsStatus(settings.ttsProvider === 'voxtral' ? 'playing' : 'idle');
+          },
+          onEnded: () => {
+            // Fin NATURELLE : seul événement qui planifie la reprise du micro.
+            setTtsStatus('idle');
+            setIsAudioPlaying(false);
+            setAnalyser(null);
+            setSpeakingId(null);
+            setSubtitleText(null);
+            setWordCharIndex(null);
+            if (responseId !== undefined && gate.isCurrent(responseId)) {
+              scheduleAutoResume(responseId);
+            } else if (responseId === undefined) {
+              // Réécoute manuelle terminée : retour à l'état idle, sans reprise auto.
+              setPhase('idle');
+            }
+          },
+          onError: (msg) => {
+            setTtsStatus('error');
+            setIsAudioPlaying(false);
+            setAnalyser(null);
+            setSpeakingId(null);
+            setSubtitleText(null);
+            setPhase('idle');
+            setError(msg);
+            if (voiceFlowRef.current) setShowResumeButton(true); // reprise MANUELLE uniquement
+          },
+          onNotice: (msg) => setNotice(msg), // message discret (repli automatique)
+          onBoundary: (charIndex) => setWordCharIndex(charIndex), // provider browser uniquement
         },
-        onEnded: () => {
-          // Fin NATURELLE de l'audio : seul événement qui planifie la reprise.
-          setTtsStatus('idle');
-          setIsAudioPlaying(false);
-          setAnalyser(null);
-          setSpeakingId(null);
-          setSubtitleText(null);
-          if (responseId !== undefined && responseId === responseIdRef.current) {
-            scheduleAutoResume(responseId);
-          }
-        },
-        onError: (msg) => {
-          setTtsStatus('error');
-          setIsAudioPlaying(false);
-          setAnalyser(null);
-          setSpeakingId(null);
-          setSubtitleText(null);
-          setPhase('idle');
-          setError(`${msg} Vous pouvez repasser au fournisseur « Navigateur » dans les Réglages.`);
-          if (voiceFlowRef.current) setShowResumeButton(true); // reprise MANUELLE uniquement
-        },
-      });
-    } catch (e) {
-      if (!mountedRef.current || (responseId !== undefined && responseId !== responseIdRef.current)) return;
-      setTtsStatus('error');
-      setIsAudioPlaying(false);
-      setSpeakingId(null);
-      setSubtitleText(null);
-      setPhase('idle');
-      setError(`${ttsErrorMessage(e)} Basculez sur le fournisseur « Navigateur » dans les Réglages pour continuer.`);
-      if (voiceFlowRef.current) setShowResumeButton(true);
-    }
+      },
+      speakDeps,
+    );
   };
 
   const send = async (textOverride?: string, options?: { voiceFlow?: boolean }) => {
@@ -329,7 +295,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
         updatedAt: new Date().toISOString(),
         messages: [...updatedMessages, assistantMessage],
       });
-      const responseId = ++responseIdRef.current;
+      const responseId = requestGateRef.current.begin();
       if (settings.autoSpeak) {
         setPhase('aiSpeaking');
         readAloud(assistantMessage, responseId);
@@ -341,7 +307,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       setError(errorMessageFor(e));
       // Erreur API : message clair, et une SEULE tentative de reprise du micro
       // si le flux vocal était actif (pas de boucle).
-      scheduleAutoResume(responseIdRef.current);
+      scheduleAutoResume(requestGateRef.current.currentId);
     } finally {
       setIsLoading(false);
       sendingRef.current = false;
@@ -389,14 +355,15 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   resumeRef.current = resume;
 
   // Destruction du composant (changement d'écran, de conversation, fermeture) :
-  // micro libéré et aucune reprise automatique possible ensuite.
+  // micro libéré, audio annulé et aucune reprise automatique possible ensuite.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       voiceFlowRef.current = false;
-      responseIdRef.current++;
+      requestGateRef.current.invalidate();
       clearResumeTimer();
+      abortAudioRef.current?.abort();
       abort();
       stopSpeaking();
       audioPlayerRef.current?.dispose();
@@ -404,15 +371,14 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     };
   }, [abort]);
 
-  // Page en arrière-plan : micro coupé, reprise automatique annulée.
+  // Page en arrière-plan : micro coupé, audio annulé, reprise automatique annulée.
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'hidden') return;
       const wasActive = voiceFlowRef.current || micStateRef.current === 'listening';
       voiceFlowRef.current = false;
-      responseIdRef.current++;
-      clearResumeTimer();
-      abort();
+      stopReading(); // gate + timer + fetch + audio + TTS + UI audio
+      abort(); // micro
       setPhase('idle');
       if (wasActive) {
         setShowResumeButton(true);
@@ -436,12 +402,12 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   };
 
   // Arrêt VOLONTAIRE : accessible dans toutes les phases, il interdit toute
-  // reprise automatique ultérieure (même après une réponse de l'IA).
+  // reprise automatique ultérieure (même après une réponse de l'IA) et stoppe
+  // immédiatement la lecture audio en cours.
   const handleManualStop = () => {
     voiceFlowRef.current = false;
-    responseIdRef.current++;
-    clearResumeTimer();
-    stop();
+    stopReading(); // gate + timer + fetch AbortController + audio + TTS + UI
+    stop(); // arrêt du micro
     setPhase('idle');
     setManuallyStopped(true);
     setShowResumeButton(false);
@@ -501,16 +467,16 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     micState === 'error'
       ? 'Erreur micro — réessayez ou utilisez le texte'
       : ttsStatus === 'generating'
-        ? 'Génération audio Mistral…'
+        ? 'Génération audio…'
         : phase === 'waitingForAI'
-        ? "L'IA réfléchit"
-        : phase === 'aiSpeaking'
-          ? "L'IA parle, micro temporairement coupé"
-          : micState === 'listening'
-            ? 'À vous, micro en écoute'
-            : manuallyStopped
-              ? 'Micro coupé manuellement'
-              : null;
+          ? "L'IA réfléchit"
+          : phase === 'aiSpeaking'
+            ? "L'IA parle, micro temporairement coupé"
+            : micState === 'listening'
+              ? 'À vous, micro en écoute'
+              : manuallyStopped
+                ? 'Micro coupé manuellement'
+                : null;
 
   return (
     <div className="screen">
@@ -559,7 +525,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
               wordCharIndex={wordCharIndex}
               isAudioPlaying={isAudioPlaying}
               analyser={analyser}
-              realSignal={settings.ttsProvider === 'mistral' && ttsStatus === 'playing'}
+              realSignal={settings.ttsProvider === 'voxtral' && ttsStatus === 'playing' && analyser !== null}
               onStop={stopReading}
             />
           )}

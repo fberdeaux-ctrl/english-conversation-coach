@@ -7,6 +7,7 @@ import { useEnglishVoices } from '../hooks/useEnglishVoices';
 import { buildExport, DEFAULT_VOICE_COMMAND, downloadExport } from '../services/storageService';
 import { CONNECTION_TEST_PROMPT } from '../services/prompts';
 import {
+  DEFAULT_MISTRAL_VOICE,
   MISTRAL_VOICES,
   VOICE_TEST_PHRASE,
   generateSpeech,
@@ -39,6 +40,7 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   const [mistralVoice, setMistralVoice] = useState<MistralVoicePreference | null>(settings.mistralVoice);
   const [mistralTestStatus, setMistralTestStatus] = useState<MistralTestStatus>('idle');
   const [mistralTestError, setMistralTestError] = useState<string | null>(null);
+  const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
   const [testState, setTestState] = useState<'idle' | 'loading' | 'success'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -58,6 +60,8 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   }, []);
 
   const selectedVoiceURI = voice?.voiceURI ?? pickDefaultVoice(voices)?.voiceURI ?? null;
+  // Voix Voxtral par défaut TEMPORAIRE (Margaret), en attendant l'écoute comparative.
+  const selectedMistralVoiceId = mistralVoice?.id ?? DEFAULT_MISTRAL_VOICE.id;
 
   const selectVoice = (voiceURI: string) => {
     const found = voices.find((v) => v.voiceURI === voiceURI);
@@ -72,14 +76,18 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
     setSaved(false);
   };
 
-  /** Écoute de la phrase de test avec une voix Mistral, via le proxy local. */
+  /** Écoute de la phrase de test avec une voix Voxtral, via le proxy local. */
   const testMistralVoice = async (v: MistralVoice) => {
     const player = getMistralTestPlayer();
     player.stop();
     setMistralTestError(null);
+    setLastLatencyMs(null);
     setMistralTestStatus('generating');
+    const startedAt = performance.now();
     try {
-      const blob = await generateSpeech(VOICE_TEST_PHRASE, v.id, 'en');
+      const blob = await generateSpeech(VOICE_TEST_PHRASE, v.id);
+      // Latence mesurée entre la requête et la réception de l'audio.
+      setLastLatencyMs(Math.round(performance.now() - startedAt));
       await player.play(blob, {
         onPlay: () => setMistralTestStatus('playing'),
         onEnded: () => setMistralTestStatus('idle'),
@@ -92,6 +100,11 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
       setMistralTestStatus('error');
       setMistralTestError(ttsErrorMessage(e));
     }
+  };
+
+  const stopMistralTest = () => {
+    mistralTestPlayerRef.current?.stop();
+    setMistralTestStatus('idle');
   };
 
   const save = () => {
@@ -250,9 +263,9 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
               <input
                 type="radio"
                 name="ttsProvider"
-                checked={ttsProvider === 'mistral'}
+                checked={ttsProvider === 'voxtral'}
                 onChange={() => {
-                  setTtsProvider('mistral');
+                  setTtsProvider('voxtral');
                   setSaved(false);
                 }}
               />
@@ -264,24 +277,25 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
             Avec « Mistral Voxtral », l'audio est généré par l'API Mistral via le proxy local
             (« npm run proxy » dans un second terminal). La clé API du proxy reste côté serveur
             (variable d'environnement) : elle n'est jamais dans le navigateur, le bundle ou les exports.
-            En cas d'échec, un message explicite s'affiche et vous pouvez revenir au fournisseur
-            « Navigateur » — aucun basculement silencieux.
+            En cas d'erreur (réseau, timeout, quota, réponse invalide), un message discret s'affiche et
+            la lecture bascule automatiquement sur speechSynthesis. Le fournisseur par défaut hors
+            configuration est « Navigateur » (feature flag VITE_TTS_PROVIDER=browser|voxtral).
           </p>
 
-          {ttsProvider === 'mistral' && (
+          {ttsProvider === 'voxtral' && (
             <div className="mistral-voices">
-              <h3>Test des voix Mistral</h3>
+              <h3>Comparaison des voix Voxtral</h3>
               <p className="settings-help">
-                Phrase de test identique pour toutes les voix :<br />
+                Phrase identique pour toutes les voix :<br />
                 <em>« {VOICE_TEST_PHRASE} »</em>
               </p>
-              <div className="voice-list" role="radiogroup" aria-label="Voix Mistral">
+              <div className="voice-list" role="radiogroup" aria-label="Voix Voxtral">
                 {MISTRAL_VOICES.map((v) => (
                   <div key={v.id} className="voice-item">
                     <input
                       type="radio"
                       name="mistralVoice"
-                      checked={mistralVoice?.id === v.id}
+                      checked={selectedMistralVoiceId === v.id}
                       onChange={() => selectMistralVoice(v)}
                       aria-label={`Choisir ${v.name}`}
                     />
@@ -300,14 +314,27 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
                   </div>
                 ))}
               </div>
-              {mistralTestStatus === 'generating' && <p className="settings-help">Génération audio en cours…</p>}
-              {mistralTestStatus === 'playing' && <p className="settings-help">Lecture en cours…</p>}
-              {mistralTestStatus === 'error' && mistralTestError && (
-                <p className="settings-help mistral-test-error">{mistralTestError}</p>
+              <div className="button-row">
+                {(mistralTestStatus === 'generating' || mistralTestStatus === 'playing') && (
+                  <button className="button-secondary" onClick={stopMistralTest}>
+                    ⏹️ Stop
+                  </button>
+                )}
+                {lastLatencyMs !== null && (
+                  <span className="settings-help">Latence requête → audio : {lastLatencyMs} ms</span>
+                )}
+              </div>
+              {mistralTestStatus === 'generating' && <p className="settings-help">Génération…</p>}
+              {mistralTestStatus === 'playing' && <p className="settings-help">Lecture…</p>}
+              {mistralTestStatus === 'error' && (
+                <p className="settings-help mistral-test-error">
+                  Erreur{mistralTestError ? ` : ${mistralTestError}` : ''}
+                </p>
               )}
               <p className="settings-help">
-                Sélectionnez votre voix préférée avec le bouton radio puis enregistrez : elle sera
-                retrouvée après rechargement.
+                Voix par défaut temporaire : Margaret (voice_447), en attendant votre écoute comparative.
+                Sélectionnez votre voix préférée avec le bouton radio puis enregistrez : seul le choix de
+                la voix et l'activation du provider sont sauvegardés, jamais de clé API.
               </p>
             </div>
           )}
