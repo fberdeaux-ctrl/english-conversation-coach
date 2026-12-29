@@ -67,14 +67,15 @@ export function useDictation(handlers: DictationHandlers, options: DictationOpti
     }
   }, []);
 
-  const startSession = useCallback(() => {
+  const startSession = useCallback((): boolean => {
     // Garde-fou : jamais deux instances actives en même temps.
-    if (!shouldListenRef.current || recognitionRef.current) return;
+    if (!shouldListenRef.current) return false;
+    if (recognitionRef.current) return true; // instance déjà active
     const recognition = createSpeechRecognition();
     if (!recognition) {
       shouldListenRef.current = false;
       setMicState('unsupported');
-      return;
+      return false;
     }
     recognitionRef.current = recognition;
     const sessionId = ++sessionIdRef.current;
@@ -179,10 +180,11 @@ export function useDictation(handlers: DictationHandlers, options: DictationOpti
 
     try {
       recognition.start();
+      return true;
     } catch (e) {
       if (e instanceof DOMException && e.name === 'InvalidStateError') {
         // Instance déjà démarrée : on la conserve, pas de double instance.
-        return;
+        return true;
       }
       recognitionRef.current = null;
       shouldListenRef.current = false;
@@ -190,6 +192,7 @@ export function useDictation(handlers: DictationHandlers, options: DictationOpti
       handlersRef.current.onError(
         'Impossible de démarrer la dictée. Réessayez ou utilisez le mode texte.',
       );
+      return false;
     }
   }, [clearRestartTimer]);
 
@@ -241,6 +244,52 @@ export function useDictation(handlers: DictationHandlers, options: DictationOpti
     handlersRef.current.onNotice?.(null);
   }, [clearRestartTimer]);
 
+  /**
+   * Suspension TEMPORAIRE du micro (tour de l'IA : génération + lecture).
+   * Contrairement à stop() (arrêt volontaire), elle ne préjuge pas de la
+   * reprise : c'est l'appelant qui décidera de rappeler resume() selon sa
+   * politique. Efface la transcription en cours pour que le prochain tour
+   * reparte de zéro (pas de duplication dans le nouveau message).
+   */
+  const suspend = useCallback(() => {
+    shouldListenRef.current = false;
+    clearRestartTimer();
+    sessionIdRef.current++;
+    const current = recognitionRef.current;
+    recognitionRef.current = null;
+    if (current) {
+      try {
+        current.abort();
+      } catch {
+        // Instance déjà libérée.
+      }
+    }
+    finalTranscriptRef.current = '';
+    setMicState((s) => (s === 'unsupported' ? s : 'inactive'));
+    handlersRef.current.onNotice?.(null);
+  }, [clearRestartTimer]);
+
+  /**
+   * Reprise du micro pour un nouveau tour. Réactive shouldListenRef uniquement
+   * quand l'appelant l'autorise. Retourne false si le démarrage échoue
+   * synchroniquement (ex. navigateur refusant la reprise sans geste
+   * utilisateur) : l'appelant affiche alors le bouton « Reprendre le micro »
+   * sans boucle de tentatives.
+   */
+  const resume = useCallback((): boolean => {
+    if (!isSpeechRecognitionSupported()) {
+      setMicState('unsupported');
+      return false;
+    }
+    if (shouldListenRef.current && recognitionRef.current) return true; // déjà en écoute
+    shouldListenRef.current = true;
+    finalTranscriptRef.current = '';
+    restartTimesRef.current = [];
+    setMicState('listening');
+    handlersRef.current.onNotice?.(null);
+    return startSession();
+  }, [startSession]);
+
   // Libération complète à la destruction du composant (changement d'écran…).
   useEffect(() => {
     return () => {
@@ -263,5 +312,5 @@ export function useDictation(handlers: DictationHandlers, options: DictationOpti
     setMicState((s) => (s === 'error' ? 'inactive' : s));
   }, []);
 
-  return { micState, start, stop, abort, resetError };
+  return { micState, start, stop, abort, suspend, resume, resetError };
 }

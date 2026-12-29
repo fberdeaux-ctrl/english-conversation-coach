@@ -24,6 +24,7 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   const [speechRate, setSpeechRate] = useState(settings.speechRate);
   const [autoSpeak, setAutoSpeak] = useState(settings.autoSpeak);
   const [voiceCommand, setVoiceCommand] = useState(settings.voiceCommand);
+  const [autoResumeMic, setAutoResumeMic] = useState(settings.autoResumeMic);
   const [testState, setTestState] = useState<'idle' | 'loading' | 'success'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -56,6 +57,7 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
       speechRate,
       autoSpeak,
       voiceCommand: voiceCommand.trim() || DEFAULT_VOICE_COMMAND,
+      autoResumeMic,
     });
     setSaved(true);
     setError(null);
@@ -94,7 +96,7 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   const exportData = () => {
     downloadExport(
       buildExport(
-        { schemaVersion: 1, apiKey, model, voice, speechRate, autoSpeak, voiceCommand },
+        { schemaVersion: 1, apiKey, model, voice, speechRate, autoSpeak, voiceCommand, autoResumeMic },
         conversations,
       ),
     );
@@ -233,6 +235,22 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
               placeholder="Stop"
             />
           </label>
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={autoResumeMic}
+              onChange={(e) => {
+                setAutoResumeMic(e.target.checked);
+                setSaved(false);
+              }}
+            />
+            <span>Reprendre automatiquement le micro après la réponse de l'IA</span>
+          </label>
+          <p className="settings-help">
+            Quand ce réglage est actif, le micro se rallume tout seul après la lecture de la réponse
+            (si le flux vocal était actif). Un clic sur « Arrêter » reste prioritaire : il coupe le
+            micro durablement, sans reprise automatique.
+          </p>
         </section>
 
         <section className="settings-section">

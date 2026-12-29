@@ -4,6 +4,8 @@ interface MicroButtonProps {
   state: MicState;
   onStart: () => void;
   onStop: () => void;
+  /** Force l'affichage « Arrêter » pendant les tours de l'IA : le bouton reste accessible. */
+  forceStop?: boolean;
 }
 
 /**
@@ -11,7 +13,7 @@ interface MicroButtonProps {
  * « ⏹️ Arrêter » pendant l'écoute. Seul le clic sur « Arrêter » désactive
  * le mode continu (géré dans useDictation via shouldListenRef).
  */
-export default function MicroButton({ state, onStart, onStop }: MicroButtonProps) {
+export default function MicroButton({ state, onStart, onStop, forceStop = false }: MicroButtonProps) {
   if (state === 'unsupported') {
     return (
       <div className="mic-wrapper">
@@ -27,21 +29,22 @@ export default function MicroButton({ state, onStart, onStop }: MicroButtonProps
     );
   }
 
-  const isListening = state === 'listening';
+  const showStop = state === 'listening' || forceStop;
+  const visualState = forceStop && state !== 'listening' ? 'listening' : state;
 
   return (
     <div className="mic-wrapper">
       <button
-        className={`mic-button mic-${state}`}
-        onClick={isListening ? onStop : onStart}
+        className={`mic-button mic-${visualState}`}
+        onClick={showStop ? onStop : onStart}
         disabled={state === 'processing'}
-        title={isListening ? 'Arrêter la dictée' : 'Démarrer la dictée en continu'}
-        aria-label={isListening ? 'Arrêter la dictée' : 'Démarrer la dictée en continu'}
+        title={showStop ? 'Arrêter la dictée' : 'Démarrer la dictée en continu'}
+        aria-label={showStop ? 'Arrêter la dictée' : 'Démarrer la dictée en continu'}
       >
-        {isListening ? '⏹️' : '🎙️'}
+        {showStop ? '⏹️' : '🎙️'}
       </button>
-      <span className="mic-label">{isListening ? 'Arrêter' : state === 'error' ? 'Réessayer' : 'Écouter'}</span>
-      {isListening && (
+      <span className="mic-label">{showStop ? 'Arrêter' : state === 'error' ? 'Réessayer' : 'Écouter'}</span>
+      {state === 'listening' && (
         <span className="mic-live">
           <span className="mic-live-dot" />
           Écoute continue active

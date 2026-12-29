@@ -19,6 +19,7 @@ export interface Settings {
   speechRate: number;
   autoSpeak: boolean;
   voiceCommand: string;
+  autoResumeMic: boolean;
 }
 
 export interface Correction {
@@ -55,6 +56,7 @@ export interface ExportFile {
     speechRate: number;
     autoSpeak: boolean;
     voiceCommand: string;
+    autoResumeMic: boolean;
   };
   conversations: Conversation[];
 }

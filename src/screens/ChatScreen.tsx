@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Conversation, Message, Settings } from '../types';
 import { completeChat, errorMessageFor, toApiMessages } from '../services/mistralService';
 import { parseCorrectionOnly, parseStructuredReply } from '../services/correctionParser';
 import { speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
+import { canAutoResume } from '../services/autoResumePolicy';
+import type { MicState } from '../services/speechRecognitionService';
 import { useDictation } from '../hooks/useDictation';
 import { CORRECTION_RETRY_PROMPT, SYSTEM_PROMPT } from '../services/prompts';
 import MessageBubble from '../components/MessageBubble';
@@ -17,6 +19,20 @@ interface ChatScreenProps {
   onBack: () => void;
   onOpenSettings: () => void;
 }
+
+/**
+ * Machine à états de la conversation vocale :
+ * - idle         : pas de tour de l'IA en cours (micro à l'arrêt ou en écoute) ;
+ * - waitingForAI : message envoyé, l'IA génère (micro suspendu) ;
+ * - aiSpeaking   : l'IA lit sa réponse (micro suspendu, résultats ignorés).
+ * Combinée à micState (inactive / listening / error / unsupported) du hook
+ * useDictation, elle produit les états affichés : « À vous, micro en écoute »,
+ * « L'IA réfléchit », « L'IA parle, micro temporairement coupé »,
+ * « Micro coupé manuellement ».
+ */
+type ConversationPhase = 'idle' | 'waitingForAI' | 'aiSpeaking';
+
+const RESUME_DELAY_MS = 400;
 
 function titleFrom(text: string): string {
   const trimmed = text.trim();
@@ -33,55 +49,129 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   const [wordCharIndex, setWordCharIndex] = useState<number | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [phase, setPhase] = useState<ConversationPhase>('idle');
+  const [showResumeButton, setShowResumeButton] = useState(false);
+  const [manuallyStopped, setManuallyStopped] = useState(false);
+
   const bottomRef = useRef<HTMLDivElement>(null);
   const dictationBaseRef = useRef('');
   const sendingRef = useRef(false);
+  // Flux conversation vocale : true si le micro était allumé (ou si l'envoi
+  // vient de la commande vocale) au moment de l'envoi. Conditionne la reprise
+  // automatique après la réponse de l'IA.
+  const voiceFlowRef = useRef(false);
+  // Identifiant de la réponse la plus récente : une ancienne utterance
+  // (annulée ou terminée tardivement) ne peut pas relancer le micro.
+  const responseIdRef = useRef(0);
+  const resumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const phaseRef = useRef<ConversationPhase>('idle');
+  phaseRef.current = phase;
+  const micStateRef = useRef<MicState>('inactive');
+  // Références vers les fonctions du hook (initialisées après son appel) :
+  // évite tout problème d'ordre de déclaration dans les closures.
+  const suspendRef = useRef<() => void>(() => {});
+  const resumeRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [conversation.messages.length, isLoading]);
 
-  const stopReading = useCallback(() => {
+  const clearResumeTimer = () => {
+    if (resumeTimerRef.current !== null) {
+      clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+  };
+
+  const stopReading = () => {
+    // Invalide les reprises en attente liées à la lecture en cours.
+    responseIdRef.current++;
+    clearResumeTimer();
     stopSpeaking();
     setSpeakingId(null);
     setSubtitleText(null);
     setWordCharIndex(null);
     setIsAudioPlaying(false);
-  }, []);
+  };
 
-  const readAloud = useCallback(
-    (message: Message) => {
-      stopSpeaking();
-      setSpeakingId(message.id);
-      setSubtitleText(message.content);
-      setWordCharIndex(null);
-      setIsAudioPlaying(false);
-      speakEnglish(
-        message.content,
-        { voice: settings.voice, rate: settings.speechRate },
-        {
-          onStart: () => setIsAudioPlaying(true),
-          onEnd: () => {
-            setIsAudioPlaying(false);
-            setSpeakingId(null);
-            setSubtitleText(null);
-            setWordCharIndex(null);
-          },
-          onError: () => {
-            setIsAudioPlaying(false);
-            setSpeakingId(null);
-            setSubtitleText(null);
-            setWordCharIndex(null);
-            setError('La lecture audio a échoué. Vérifiez les voix disponibles dans les Réglages.');
-          },
-          onBoundary: (charIndex) => setWordCharIndex(charIndex),
+  /**
+   * Planifie la reprise du micro après la fin d'un tour de l'IA (délai de
+   * 400 ms pour laisser l'audio se terminer complètement). La politique
+   * canAutoResume vérifie : réglage activé, flux vocal actif, composant
+   * monté, page visible, réponse à jour, tour de l'IA toujours en cours.
+   * En cas de refus du navigateur : bouton « Reprendre le micro », sans boucle.
+   */
+  const scheduleAutoResume = (responseId: number) => {
+    clearResumeTimer();
+    resumeTimerRef.current = setTimeout(() => {
+      resumeTimerRef.current = null;
+      if (!mountedRef.current || responseId !== responseIdRef.current) return;
+      const stillInTurn = phaseRef.current === 'waitingForAI' || phaseRef.current === 'aiSpeaking';
+      setPhase('idle');
+      const allowed = canAutoResume({
+        settingEnabled: settings.autoResumeMic,
+        voiceFlowActive: voiceFlowRef.current,
+        mounted: mountedRef.current,
+        pageVisible: document.visibilityState === 'visible',
+        responseIdCurrent: responseId === responseIdRef.current,
+        inTurn: stillInTurn,
+      });
+      if (!allowed) return;
+      const ok = resumeRef.current();
+      if (ok) {
+        setShowResumeButton(false);
+        setManuallyStopped(false);
+        setNotice(null);
+      } else {
+        setShowResumeButton(true);
+        setNotice('Reprise automatique bloquée par le navigateur. Cliquez sur « Reprendre le micro ».');
+      }
+    }, RESUME_DELAY_MS);
+  };
+
+  /**
+   * Lit une réponse. responseId n'est fourni que pour les réponses du tour en
+   * cours (pas pour une réécoute manuelle) : seule une utterance à jour peut
+   * déclencher la reprise automatique, y compris après une annulation ou une
+   * nouvelle réponse pendant une ancienne lecture.
+   */
+  const readAloud = (message: Message, responseId?: number) => {
+    stopSpeaking();
+    setSpeakingId(message.id);
+    setSubtitleText(message.content);
+    setWordCharIndex(null);
+    setIsAudioPlaying(false);
+    speakEnglish(
+      message.content,
+      { voice: settings.voice, rate: settings.speechRate },
+      {
+        onStart: () => setIsAudioPlaying(true),
+        onEnd: () => {
+          setIsAudioPlaying(false);
+          setSpeakingId(null);
+          setSubtitleText(null);
+          setWordCharIndex(null);
+          if (responseId !== undefined && responseId === responseIdRef.current) {
+            scheduleAutoResume(responseId);
+          }
         },
-      );
-    },
-    [settings.voice, settings.speechRate],
-  );
+        onError: () => {
+          setIsAudioPlaying(false);
+          setSpeakingId(null);
+          setSubtitleText(null);
+          setWordCharIndex(null);
+          setError('La lecture audio a échoué. Vérifiez les voix disponibles dans les Réglages.');
+          if (responseId !== undefined && responseId === responseIdRef.current) {
+            scheduleAutoResume(responseId);
+          }
+        },
+        onBoundary: (charIndex) => setWordCharIndex(charIndex),
+      },
+    );
+  };
 
-  const send = async (textOverride?: string) => {
+  const send = async (textOverride?: string, options?: { voiceFlow?: boolean }) => {
     const text = (textOverride ?? input).trim();
     // Garde-fou contre les doubles envois (double détection de commande,
     // double clic, Entrée répétée…).
@@ -92,9 +182,19 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     }
     sendingRef.current = true;
 
-    // Le mode continu reste actif après un envoi manuel : seul le clic sur
-    // « Arrêter » (ou la commande vocale) désactive l'écoute (voir useDictation).
+    // Suspension du micro pendant le tour de l'IA (génération + lecture) :
+    // évite que la voix de l'IA soit retranscrite. La reprise automatique
+    // n'aura lieu que si le flux conversation était actif avant l'envoi.
+    const wasListening = micStateRef.current === 'listening';
+    voiceFlowRef.current = options?.voiceFlow === true || wasListening;
+    if (wasListening || options?.voiceFlow === true) {
+      suspendRef.current();
+    }
+    setShowResumeButton(false);
+    setManuallyStopped(false);
+    setPhase('waitingForAI');
     stopReading();
+
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
@@ -112,6 +212,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     setInput('');
     setIsLoading(true);
     setError(null);
+    setNotice(null);
 
     try {
       const raw = await completeChat(settings.apiKey, settings.model, toApiMessages(history, SYSTEM_PROMPT));
@@ -137,13 +238,19 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
         updatedAt: new Date().toISOString(),
         messages: [...updatedMessages, assistantMessage],
       });
-      // Seule la réponse de l'IA est lue : les corrections restent visibles
-      // à l'écran mais ne sont jamais lues automatiquement.
+      const responseId = ++responseIdRef.current;
       if (settings.autoSpeak) {
-        readAloud(assistantMessage);
+        setPhase('aiSpeaking');
+        readAloud(assistantMessage, responseId);
+      } else {
+        // Pas de lecture audio : reprise automatique courte si autorisée.
+        scheduleAutoResume(responseId);
       }
     } catch (e) {
       setError(errorMessageFor(e));
+      // Erreur API : message clair, et une SEULE tentative de reprise du micro
+      // si le flux vocal était actif (pas de boucle).
+      scheduleAutoResume(responseIdRef.current);
     } finally {
       setIsLoading(false);
       sendingRef.current = false;
@@ -151,6 +258,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   };
 
   const handleVoiceCommand = (textWithoutCommand: string) => {
+    // Pendant un tour de l'IA, on ignore les commandes (et les résultats).
+    if (phaseRef.current !== 'idle') return;
     const cleaned = textWithoutCommand.trim();
     if (!cleaned) {
       setNotice(`Dictez d'abord votre message, puis dites « ${settings.voiceCommand} » pour l'envoyer.`);
@@ -162,40 +271,102 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       return;
     }
     setNotice('Commande détectée, message envoyé.');
-    void send(cleaned);
+    // L'envoi par commande vocale active le flux conversation : la reprise
+    // automatique du micro sera autorisée après la réponse de l'IA.
+    void send(cleaned, { voiceFlow: true });
   };
 
-  const { micState, start, stop, abort, resetError } = useDictation(
+  const { micState, start, stop, abort, suspend, resume, resetError } = useDictation(
     {
       onTranscript: (finalText, interimText) => {
-        // Texte final cumulé (qui survit aux redémarrages) + intermédiaire
-        // affiché séparément. L'ensemble reste modifiable dans le champ :
-        // rien n'est envoyé sans clic sur « Envoyer » ou commande vocale.
+        // Pendant un tour de l'IA, les résultats de reconnaissance sont ignorés.
+        if (phaseRef.current !== 'idle') return;
         setInput(dictationBaseRef.current + finalText + interimText);
       },
-      onError: (message) => setError(message),
+      onError: (message) => {
+        setError(message);
+        // Échec d'une reprise automatique : proposer la reprise manuelle.
+        if (voiceFlowRef.current) setShowResumeButton(true);
+      },
       onNotice: (message) => setNotice(message),
       onCommand: handleVoiceCommand,
     },
     { command: settings.voiceCommand },
   );
+  micStateRef.current = micState;
+  suspendRef.current = suspend;
+  resumeRef.current = resume;
 
-  // Arrêt propre de la dictée et de la lecture à la destruction du composant
-  // (changement d'écran, fermeture, navigation).
+  // Destruction du composant (changement d'écran, de conversation, fermeture) :
+  // micro libéré et aucune reprise automatique possible ensuite.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      voiceFlowRef.current = false;
+      responseIdRef.current++;
+      clearResumeTimer();
       abort();
       stopSpeaking();
     };
   }, [abort]);
 
+  // Page en arrière-plan : micro coupé, reprise automatique annulée.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      const wasActive = voiceFlowRef.current || micStateRef.current === 'listening';
+      voiceFlowRef.current = false;
+      responseIdRef.current++;
+      clearResumeTimer();
+      abort();
+      setPhase('idle');
+      if (wasActive) {
+        setShowResumeButton(true);
+        setNotice('Micro coupé (page en arrière-plan). Cliquez sur « Reprendre le micro » pour continuer.');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [abort]);
+
   const startDictation = () => {
-    // Préserve le préfixe éventuellement présent dans le champ de saisie.
     dictationBaseRef.current = input.length > 0 && !input.endsWith(' ') ? `${input} ` : input;
     setError(null);
     setNotice(null);
+    setShowResumeButton(false);
+    setManuallyStopped(false);
+    setPhase('idle');
+    voiceFlowRef.current = true; // mode conversation activé manuellement
     resetError();
     start();
+  };
+
+  // Arrêt VOLONTAIRE : accessible dans toutes les phases, il interdit toute
+  // reprise automatique ultérieure (même après une réponse de l'IA).
+  const handleManualStop = () => {
+    voiceFlowRef.current = false;
+    responseIdRef.current++;
+    clearResumeTimer();
+    stop();
+    setPhase('idle');
+    setManuallyStopped(true);
+    setShowResumeButton(false);
+    setNotice(null);
+  };
+
+  const handleManualResume = () => {
+    dictationBaseRef.current = input.length > 0 && !input.endsWith(' ') ? `${input} ` : input;
+    voiceFlowRef.current = true;
+    const ok = resume();
+    if (ok) {
+      setShowResumeButton(false);
+      setManuallyStopped(false);
+      setNotice(null);
+      setPhase('idle');
+    } else {
+      setNotice('Le navigateur refuse la reprise du micro. Vérifiez les permissions ou réessayez.');
+    }
   };
 
   const patchMessage = (messageId: string, patch: Partial<Message>): Conversation => ({
@@ -233,6 +404,19 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
 
   const corrections = conversation.messages.filter((m) => m.correction || m.correctionUnavailable);
 
+  const statusLabel =
+    micState === 'error'
+      ? 'Erreur micro — réessayez ou utilisez le texte'
+      : phase === 'waitingForAI'
+        ? "L'IA réfléchit"
+        : phase === 'aiSpeaking'
+          ? "L'IA parle, micro temporairement coupé"
+          : micState === 'listening'
+            ? 'À vous, micro en écoute'
+            : manuallyStopped
+              ? 'Micro coupé manuellement'
+              : null;
+
   return (
     <div className="screen">
       <header className="header">
@@ -267,7 +451,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
                 onRetryCorrection={retryCorrection}
                 retryingCorrectionId={retryingId}
                 isSpeaking={speakingId === message.id}
-                onListen={message.role === 'assistant' ? readAloud : undefined}
+                onListen={message.role === 'assistant' ? () => readAloud(message) : undefined}
               />
             ))}
             {isLoading && <p className="loading-indicator">L'IA réfléchit…</p>}
@@ -281,6 +465,17 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
               isAudioPlaying={isAudioPlaying}
               onStop={stopReading}
             />
+          )}
+
+          {(statusLabel !== null || showResumeButton) && (
+            <div className="conversation-status" role="status">
+              {statusLabel !== null && <span className="conversation-status-label">{statusLabel}</span>}
+              {showResumeButton && (
+                <button className="button-primary" onClick={handleManualResume}>
+                  🎙️ Reprendre le micro
+                </button>
+              )}
+            </div>
           )}
 
           <div className="input-bar">
@@ -297,7 +492,12 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
               rows={2}
               disabled={isLoading}
             />
-            <MicroButton state={micState} onStart={startDictation} onStop={stop} />
+            <MicroButton
+              state={micState}
+              onStart={startDictation}
+              onStop={handleManualStop}
+              forceStop={phase !== 'idle'}
+            />
             <button className="button-primary" onClick={() => void send()} disabled={isLoading || !input.trim()}>
               Envoyer
             </button>

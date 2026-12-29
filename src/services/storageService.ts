@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Settings = {
   speechRate: DEFAULT_SPEECH_RATE,
   autoSpeak: true,
   voiceCommand: DEFAULT_VOICE_COMMAND,
+  autoResumeMic: true,
 };
 
 function sanitizeVoice(value: unknown): Settings['voice'] {
@@ -50,6 +51,7 @@ export function loadSettings(): Settings {
         typeof parsed.voiceCommand === 'string' && parsed.voiceCommand.trim().length > 0
           ? parsed.voiceCommand
           : DEFAULT_VOICE_COMMAND,
+      autoResumeMic: typeof parsed.autoResumeMic === 'boolean' ? parsed.autoResumeMic : true,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -91,6 +93,7 @@ export function buildExport(settings: Settings, conversations: Conversation[]): 
       speechRate: settings.speechRate,
       autoSpeak: settings.autoSpeak,
       voiceCommand: settings.voiceCommand,
+      autoResumeMic: settings.autoResumeMic,
     },
     conversations,
   };
