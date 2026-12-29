@@ -1,6 +1,6 @@
 export type ModelId = 'mistral-small-latest' | 'mistral-large-latest';
 
-export type TtsProvider = 'browser' | 'mistral';
+export type TtsProvider = 'browser' | 'voxtral';
 
 export interface MistralVoicePreference {
   id: string;

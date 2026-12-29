@@ -11,7 +11,7 @@ const settings: Settings = {
   autoSpeak: true,
   voiceCommand: 'Stop',
   autoResumeMic: true,
-  ttsProvider: 'mistral',
+  ttsProvider: 'voxtral',
   mistralVoice: { id: 'voice_478', name: 'Sheila', accent: 'Anglais américain (US)' },
 };
 
@@ -48,7 +48,7 @@ describe('buildExport', () => {
       autoSpeak: true,
       voiceCommand: 'Stop',
       autoResumeMic: true,
-      ttsProvider: 'mistral',
+      ttsProvider: 'voxtral',
       mistralVoice: { id: 'voice_478', name: 'Sheila', accent: 'Anglais américain (US)' },
     });
     expect(JSON.stringify(exported)).not.toContain(settings.apiKey);
@@ -122,6 +122,14 @@ describe('loadSettings (migration des reglages Phase 2 vers Phase 3)', () => {
     expect(s.voice?.name).toBe('Microsoft Zira');
     expect(s.speechRate).toBe(1.2);
     expect(s.autoSpeak).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('migre l’ancienne valeur de provider « mistral » vers « voxtral »', () => {
+    stubLocalStorage({
+      'ecc:settings': JSON.stringify({ schemaVersion: 1, apiKey: '', model: 'mistral-small-latest', ttsProvider: 'mistral' }),
+    });
+    expect(loadSettings().ttsProvider).toBe('voxtral');
     vi.unstubAllGlobals();
   });
 });
