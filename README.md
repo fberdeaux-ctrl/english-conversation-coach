@@ -1,105 +1,112 @@
 # English Conversation Coach
 
-Application web personnelle d'apprentissage de l'anglais (niveau B1-B2) : conversation en anglais avec l'API Mistral, correction des erreurs en français, sauvegarde locale.
+Application web personnelle d'apprentissage de l'anglais (niveau B1-B2) : conversation en anglais avec l'API Mistral (texte et voix), correction des erreurs en français, lecture audio des réponses, sauvegarde locale.
 
-**Phase 2 (socle)** — périmètre de cette version :
+## Périmètre actuel (Phases 2 et 3)
 
-- Socle React + TypeScript (Vite), interface responsive.
-- Écran Réglages : saisie de la clé API, choix du modèle (`mistral-small-latest` par défaut, `mistral-large-latest` en option), test de connexion.
-- Conversation texte fonctionnelle avec l'API Mistral (appel direct depuis le navigateur, CORS validé par spike).
-- Réponse JSON structurée : `reply`, `hasError`, `original`, `corrected`, `explanation_fr`.
-- Repli propre : si le JSON est invalide ou incomplet, la réponse conversationnelle reste affichée et la correction est signalée « indisponible » avec bouton de redemande manuelle (pas de second appel systématique).
-- Affichage des conversations (accueil) et des corrections (panneau latéral + cartes sous les messages).
-- Sauvegarde locale (localStorage) et export JSON **sans la clé API** (exclue dans tous les cas, sans option d'inclusion).
-- Gestion visible des erreurs réseau et API (bandeaux d'erreur en français).
+**Phase 2 — socle :** React + TypeScript (Vite), Réglages (clé API, modèle `mistral-small-latest` / `mistral-large-latest`, test de connexion), conversation texte avec l'API Mistral, réponse JSON structurée (`reply`, `hasError`, `original`, `corrected`, `explanation_fr`), repli propre si JSON invalide (réponse affichée, correction « indisponible » avec redemande manuelle), affichage des conversations et corrections, sauvegarde localStorage, export JSON **sans la clé API**, gestion visible des erreurs réseau/API.
 
-Non inclus (phases suivantes) : dictée vocale (Web Speech API), synthèse vocale, visualiseur d'onde, thèmes de conversation, import JSON, optimisation mobile avancée.
+**Phase 3 — voix :**
 
-## Installation
+- **Dictée vocale** (Web Speech API, `en-US`, résultats intermédiaires affichés en direct) : la transcription finale reste **modifiable** dans le champ de saisie et n'est envoyée qu'après clic sur « Envoyer ». États du micro : inactive, en écoute, traitement, erreur, non prise en charge. Erreurs gérées : micro refusé, absence de parole, réseau, reconnaissance indisponible. Arrêt propre de la reconnaissance (nouvel enregistrement, changement d'écran, destruction du composant). Le mode texte reste toujours disponible en repli.
+- **Lecture audio** (`speechSynthesis`) des réponses de l'IA : liste de toutes les voix anglaises (nom complet + langue) dans les Réglages, bouton « Tester la voix », voix par défaut **Microsoft Zira** si disponible sinon **Google US English**, vitesse réglable (0,9 par défaut), annulation de la lecture précédente lors d'une nouvelle lecture. Mémorisation de la voix (voiceURI, name, lang) et actualisation sur `voiceschanged`.
+- **Sous-titres anglais** : la réponse en cours de lecture est affichée et sa bulle est mise en évidence. Surbrillance **mot par mot uniquement si les événements `boundary` sont réellement émis** par le navigateur ; sinon le sous-titre complet reste affiché pendant toute la lecture. Les corrections restent visibles à l'écran mais ne sont **jamais lues automatiquement**.
+- **Visualiseur d'onde** : animation type égaliseur pendant la lecture, démarrée par `onstart` et arrêtée par `onend`/`onerror`.
 
-Prérequis : Node.js 18+ (développé et testé avec Node 22) et npm.
+> **LIMITATION — visualiseur SIMULÉ** : `speechSynthesis` ne donne aucun accès au signal audio (impossible d'y brancher un analyseur Web Audio). Le visualiseur est donc une **animation CSS simulée**, pilotée par les événements de début/fin de lecture — **ce n'est pas une analyse du son réel**. Ce choix est assumé et signalé dans l'interface (« animation simulée ») et dans le code (`WaveformVisualizer.tsx`, `speechSynthesisService.ts`).
+
+## Installation et lancement
+
+Prérequis : Node.js 18+ (testé avec Node 22) et npm. Cible prioritaire : Chrome ou Edge desktop à jour.
 
 ```bash
 npm install
-```
-
-## Lancement
-
-```bash
-# Mode développement (http://localhost:5173)
-npm run dev
-
-# Build de production + prévisualisation
-npm run build
-npm run preview
-
-# Tests unitaires
-npm test
+npm run dev        # http://localhost:5173
+npm run build      # typecheck strict + build de production
+npm run preview    # sert le build sur http://localhost:4173
+npm test           # tests unitaires (22 tests)
 ```
 
 ## Configuration
 
-Aucune variable d'environnement n'est requise (voir `.env.example`).
+Aucune variable d'environnement requise (voir `.env.example`). Dans l'app : **Réglages** → collez votre clé API Mistral (créée sur [console.mistral.ai](https://console.mistral.ai)) → choisissez le modèle → « Tester la connexion » → « Enregistrer ».
 
-1. Lancez l'application et ouvrez **Réglages**.
-2. Collez votre clé API Mistral (créée sur [console.mistral.ai](https://console.mistral.ai)).
-3. Choisissez le modèle et cliquez sur **Tester la connexion**, puis **Enregistrer**.
+La clé est stockée uniquement dans le `localStorage` de votre navigateur : jamais dans le code, jamais commitée, jamais dans les exports.
 
-La clé est stockée uniquement dans le `localStorage` de votre navigateur. Elle n'est jamais dans le code source, jamais commitée, jamais incluse dans les exports.
-
-> **Sécurité** : une clé API côté navigateur est extractible par toute personne ayant accès à la page (et par toute XSS). Réservez cette application à un usage personnel. Si vous la déployez sur une URL publique ou la partagez, un backend proxy devient obligatoire.
+> **Sécurité** : une clé API côté navigateur est extractible par toute personne ayant accès à la page. Usage personnel uniquement ; si vous déployez sur une URL publique ou partagez l'app, un backend proxy devient obligatoire.
 
 ## Structure du projet
 
 ```
 src/
-├── types.ts                      # Modèle de données (Settings, Conversation, Message, Correction)
-├── App.tsx                       # Navigation et état global (réglages, conversations)
+├── types.ts                        # Settings (clé, modèle, voix, vitesse, autoSpeak), Conversation, Message, Correction
+├── App.tsx                         # Navigation et état global
 ├── screens/
-│   ├── HomeScreen.tsx            # Liste des conversations, nouvelle conversation
-│   ├── ChatScreen.tsx            # Conversation texte + panneau de corrections
-│   └── SettingsScreen.tsx        # Clé API, modèle, test, export JSON
+│   ├── HomeScreen.tsx              # Liste des conversations
+│   ├── ChatScreen.tsx              # Conversation, dictée, lecture, sous-titres, corrections
+│   └── SettingsScreen.tsx          # API, voix (liste + test), vitesse, export JSON
 ├── components/
-│   ├── MessageBubble.tsx         # Bulle de message + carte de correction
-│   ├── CorrectionCard.tsx        # Correction ou état « indisponible » + redemande
-│   └── ErrorBanner.tsx           # Bandeau d'erreur
+│   ├── MessageBubble.tsx           # Bulle + surbrillance « en lecture » + bouton Écouter
+│   ├── CorrectionCard.tsx          # Correction ou état « indisponible » + redemande
+│   ├── MicroButton.tsx             # Bouton micro à 5 états explicites
+│   ├── SubtitleBar.tsx             # Sous-titre + surbrillance mot à mot conditionnelle
+│   ├── WaveformVisualizer.tsx      # Égaliseur SIMULÉ (pas d'analyse audio réelle)
+│   └── ErrorBanner.tsx
+├── hooks/
+│   ├── useDictation.ts             # Machine à états de la reconnaissance vocale
+│   └── useEnglishVoices.ts         # Chargement des voix + voiceschanged
 └── services/
-    ├── mistralService.ts         # Appel API, erreurs typées, fenêtre glissante de 20 messages
-    ├── correctionParser.ts       # Parsing/validation du JSON structuré (logique pure, testée)
-    ├── storageService.ts         # localStorage + export JSON sans clé API
-    └── prompts.ts                # Prompt système conversationnel + prompt de redemande
+    ├── mistralService.ts           # Appel API, erreurs typées, fenêtre de 20 messages
+    ├── correctionParser.ts         # Parsing/validation du JSON structuré (pur, testé)
+    ├── speechRecognitionService.ts # Web Speech API : fabrique, états, messages d'erreur FR
+    ├── speechSynthesisService.ts   # Voix, lecture annulable, pickDefaultVoice, getWordSpan (purs, testés)
+    ├── storageService.ts           # localStorage (migration Phase 2→3) + export sans clé API
+    └── prompts.ts                  # Prompts système (conversation + redemande de correction)
 ```
 
-## Tests effectués (Phase 2)
+## Tests effectués
 
-- **Spike API (exécuté)** : `POST /v1/chat/completions` en `mistral-small-latest` → 200 ; preflight `OPTIONS` → 200 avec `access-control-allow-origin: *`, `allow-headers: Authorization, Content-Type`, `allow-methods: POST`. L'appel direct navigateur est viable, sans proxy.
-- **Spike JSON structuré (exécuté)** : phrase avec erreur → `hasError: true` et correction complète ; phrase correcte → `hasError: false`. Schéma validé tel quel dans `prompts.ts`.
-- **Tests unitaires (12 tests, `npm test`)** : parsing du JSON structuré (cas valide avec/sans erreur, JSON invalide, champs incomplets, `reply` absent), parsing de la redemande de correction, export JSON (exclusion de la clé API vérifiée par test, inclusion des conversations et corrections).
-- **Typecheck strict + build de production** : `npm run build` (tsc --noEmit + vite build).
+- **Spike API (exécuté)** : POST + preflight OPTIONS validés (CORS ouvert, appel direct navigateur viable).
+- **Spike JSON structuré (exécuté)** : cas erreur et cas correct conformes au schéma.
+- **Tests unitaires — 22 tests (`npm test`)** : parsing JSON structuré et replis, redemande de correction, export sans clé API, migration des réglages Phase 2→3 (défauts 0,9 / autoSpeak / voix), sélection de la voix par défaut (Zira → Google US English → première voix), calcul de surbrillance mot à mot (`getWordSpan`).
+- **Typecheck strict + build de production** : `npm run build`.
+- **Diagnostic navigateur (exécuté par l'utilisateur)** : SpeechRecognition disponible, micro OK, speechSynthesis audible, 6 voix anglaises (Microsoft Mark/Zira/David, Google US English, 2× Google UK English).
+
+> Les tests de l'interface vocale dans le navigateur (dictée réelle, rendu audio, sous-titres) sont **manuels** : voir la checklist ci-dessous. Ils n'ont pas été exécutés par le développeur de cette app dans votre navigateur.
+
+## Checklist de tests manuels (Phase 3)
+
+À exécuter dans Chrome ou Edge desktop, avec `npm run dev` :
+
+- [ ] **Micro autorisé** : clic sur 🎙️ → état « Écoute… », le navigateur demande la permission micro.
+- [ ] **Micro refusé** : refuser la permission → message d'erreur clair en français, mode texte toujours utilisable.
+- [ ] **Dictée** : parler en anglais → le texte intermédiaire s'affiche pendant que vous parlez, puis le texte final reste dans le champ.
+- [ ] **Modification de la transcription** : corriger le texte dicté au clavier avant l'envoi.
+- [ ] **Envoi** : le message n'est envoyé qu'après clic sur « Envoyer » (ou Entrée).
+- [ ] **États micro** : inactive / en écoute / traitement / erreur / non supporté (tester ce dernier dans Firefox).
+- [ ] **Choix de la voix** : Réglages → les 6 voix anglaises s'affichent avec nom complet et langue ; Zira est sélectionnée par défaut.
+- [ ] **Tester la voix** : le bouton fait lire une phrase avec la voix sélectionnée et la vitesse courante.
+- [ ] **Vitesse** : déplacer le curseur (0,5–2) puis tester la voix → le débit change ; la valeur est conservée après rechargement.
+- [ ] **Lecture automatique** : envoyer un message → la réponse est lue, la bulle est surlignée, une nouvelle réponse annule la lecture précédente.
+- [ ] **Sous-titres** : le texte de la réponse s'affiche pendant la lecture ; selon le navigateur, surbrillance mot par mot ou sous-titre complet.
+- [ ] **Visualiseur** : l'égaliseur s'anime pendant la lecture, s'arrête à la fin, et porte la mention « animation simulée ».
+- [ ] **Arrêter la lecture** : le bouton du sous-titre interrompt l'audio.
+- [ ] **Corrections non lues** : un message avec erreur produit une carte de correction visible mais non lue à voix haute.
+- [ ] **Erreurs API** : clé invalide → message 401 clair ; couper le réseau → message d'erreur réseau.
+- [ ] **Persistance** : recharger la page → conversations, voix choisie et vitesse sont conservées.
+- [ ] **Export JSON** : le fichier exporté ne contient pas la clé API.
 
 ## Limites restantes connues
 
-- Le spike API a été exécuté par `curl` depuis un sandbox, pas depuis un navigateur : une confirmation par `fetch` dans le navigateur cible (Chrome/Edge à jour) reste à faire.
-- Micro, synthèse vocale et permissions d'iframe Canvas : **non testés** (environnement sans navigateur). La Phase 3 est conditionnée à leur validation manuelle.
-- Pas de streaming des réponses (réponse complète puis affichage).
-- Pas d'import JSON (export uniquement en Phase 2).
-- Pas de thèmes de conversation ni de reprise guidée (Phase ultérieure).
-- L'historique envoyé à l'API est limité aux 20 derniers messages.
-- Correctif d'un seul type d'erreur par message (choix pédagogique assumé).
-- Mobile : interface responsive de base, optimisation avancée reportée.
+- **Canvas Vibe non validé** : les permissions de l'iframe (micro, audio, appels sortants) ne sont pas testées. L'app est validée en exécution locale ; ne pas passer au Canvas sans refaire le diagnostic dans l'iframe.
+- **Visualiseur simulé** (voir encadré plus haut) : pas d'analyse du signal audio réel possible avec `speechSynthesis`.
+- **Surbrillance mot par mot conditionnelle** : les événements `boundary` varient selon navigateurs/OS ; le repli est le sous-titre complet.
+- **Genre des voix non garanti par l'API** : d'où le bouton « Tester la voix » et le choix manuel.
+- **Dictée dépendante du réseau** sur Chrome (reconnaissance côté serveur de Google) ; non supportée sur Firefox (repli texte).
+- Pas de streaming des réponses, pas d'import JSON, pas de thèmes de conversation, mobile non optimisé.
+- Historique API limité aux 20 derniers messages ; une seule erreur corrigée par message (choix pédagogique).
+- La dictée écrase le contenu du champ pendant l'écoute (le texte de base est préservé en préfixe).
 
-## Créer le dépôt GitHub et pousser le projet
+## Phase 4+ (idées, non planifiées)
 
-1. Sur GitHub, créez un dépôt **vide** nommé `english-conversation-coach` (sans README, sans .gitignore, sans licence — pour éviter tout conflit au premier push).
-2. Communiquez le nom complet `owner/english-conversation-coach` à l'assistant : le projet étant préparé dans un sandbox, c'est lui qui effectuera le push (vous ne pouvez pas accéder directement aux fichiers du sandbox).
-
-Commandes utilisées pour le push (pour référence) :
-
-```bash
-git remote add origin https://github.com/<owner>/english-conversation-coach.git
-git push -u origin main
-```
-
-## Phase 3 (à lancer après validation)
-
-Dictée vocale (Web Speech API, `en-US`, texte transcrit éditable avant envoi, états micro explicites, repli texte), synthèse vocale (`speechSynthesis`, voix anglaise féminine avec sélection manuelle, vitesse réglable, sous-titres), visualiseur d'onde **simulé et labelisé** (pas d'accès au signal audio via `speechSynthesis`). Prérequis : validation manuelle du micro, de la synthèse vocale et des permissions d'iframe dans le Canvas.
+Validation Canvas (permissions iframe), import JSON, thèmes de conversation, streaming, statistiques de progression, backend proxy si déploiement public.

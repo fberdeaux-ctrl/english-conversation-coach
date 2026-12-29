@@ -5,10 +5,19 @@ export const AVAILABLE_MODELS: { id: ModelId; label: string }[] = [
   { id: 'mistral-large-latest', label: 'Mistral Large (plus puissant, plus coûteux)' },
 ];
 
+export interface VoicePreference {
+  voiceURI: string;
+  name: string;
+  lang: string;
+}
+
 export interface Settings {
   schemaVersion: 1;
   apiKey: string;
   model: ModelId;
+  voice: VoicePreference | null;
+  speechRate: number;
+  autoSpeak: boolean;
 }
 
 export interface Correction {
@@ -41,6 +50,9 @@ export interface ExportFile {
   settings: {
     schemaVersion: 1;
     model: ModelId;
+    voice: VoicePreference | null;
+    speechRate: number;
+    autoSpeak: boolean;
   };
   conversations: Conversation[];
 }

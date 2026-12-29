@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Conversation, Settings } from '../../types';
-import { buildExport } from '../storageService';
+import { buildExport, loadSettings } from '../storageService';
 
 const settings: Settings = {
   schemaVersion: 1,
   apiKey: 'fake-test-key-never-leak',
   model: 'mistral-small-latest',
+  voice: { voiceURI: 'uri-zira', name: 'Microsoft Zira', lang: 'en-US' },
+  speechRate: 0.9,
+  autoSpeak: true,
 };
 
 const conversations: Conversation[] = [
@@ -33,7 +36,13 @@ const conversations: Conversation[] = [
 describe('buildExport', () => {
   it('exclut la cle API de l\'export', () => {
     const exported = buildExport(settings, conversations);
-    expect(exported.settings).toEqual({ schemaVersion: 1, model: 'mistral-small-latest' });
+    expect(exported.settings).toEqual({
+      schemaVersion: 1,
+      model: 'mistral-small-latest',
+      voice: { voiceURI: 'uri-zira', name: 'Microsoft Zira', lang: 'en-US' },
+      speechRate: 0.9,
+      autoSpeak: true,
+    });
     expect(JSON.stringify(exported)).not.toContain(settings.apiKey);
     expect(JSON.stringify(exported)).not.toContain('apiKey');
   });
@@ -51,5 +60,56 @@ describe('buildExport', () => {
     expect(exported.app).toBe('english-conversation-coach');
     expect(exported.schemaVersion).toBe(1);
     expect(Number.isNaN(Date.parse(exported.exportedAt))).toBe(false);
+  });
+});
+
+describe('loadSettings (migration des reglages Phase 2 vers Phase 3)', () => {
+  const stubLocalStorage = (initial: Record<string, string>) => {
+    const store = new Map<string, string>(Object.entries(initial));
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+  };
+
+  it('applique les valeurs par defaut Phase 3 aux anciens reglages', () => {
+    stubLocalStorage({
+      'ecc:settings': JSON.stringify({ schemaVersion: 1, apiKey: 'k', model: 'mistral-large-latest' }),
+    });
+    const s = loadSettings();
+    expect(s.speechRate).toBe(0.9);
+    expect(s.autoSpeak).toBe(true);
+    expect(s.voice).toBeNull();
+    expect(s.model).toBe('mistral-large-latest');
+    expect(s.apiKey).toBe('k');
+    vi.unstubAllGlobals();
+  });
+
+  it('remplace une vitesse invalide par la valeur par defaut 0.9', () => {
+    stubLocalStorage({
+      'ecc:settings': JSON.stringify({ schemaVersion: 1, apiKey: '', model: 'mistral-small-latest', speechRate: 99 }),
+    });
+    expect(loadSettings().speechRate).toBe(0.9);
+    vi.unstubAllGlobals();
+  });
+
+  it('conserve une voix et une vitesse valides', () => {
+    stubLocalStorage({
+      'ecc:settings': JSON.stringify({
+        schemaVersion: 1,
+        apiKey: '',
+        model: 'mistral-small-latest',
+        voice: { voiceURI: 'u', name: 'Microsoft Zira', lang: 'en-US' },
+        speechRate: 1.2,
+        autoSpeak: false,
+      }),
+    });
+    const s = loadSettings();
+    expect(s.voice?.name).toBe('Microsoft Zira');
+    expect(s.speechRate).toBe(1.2);
+    expect(s.autoSpeak).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

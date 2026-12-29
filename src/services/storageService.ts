@@ -3,11 +3,34 @@ import type { Conversation, ExportFile, Settings } from '../types';
 const SETTINGS_KEY = 'ecc:settings';
 const CONVERSATIONS_KEY = 'ecc:conversations';
 
+export const DEFAULT_SPEECH_RATE = 0.9;
+
 export const DEFAULT_SETTINGS: Settings = {
   schemaVersion: 1,
   apiKey: '',
   model: 'mistral-small-latest',
+  voice: null,
+  speechRate: DEFAULT_SPEECH_RATE,
+  autoSpeak: true,
 };
+
+function sanitizeVoice(value: unknown): Settings['voice'] {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.voiceURI === 'string' &&
+    typeof v.name === 'string' &&
+    typeof v.lang === 'string'
+  ) {
+    return { voiceURI: v.voiceURI, name: v.name, lang: v.lang };
+  }
+  return null;
+}
+
+function sanitizeRate(value: unknown): number {
+  if (typeof value === 'number' && value >= 0.5 && value <= 2) return value;
+  return DEFAULT_SPEECH_RATE;
+}
 
 export function loadSettings(): Settings {
   try {
@@ -18,6 +41,9 @@ export function loadSettings(): Settings {
       schemaVersion: 1,
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       model: parsed.model === 'mistral-large-latest' ? 'mistral-large-latest' : 'mistral-small-latest',
+      voice: sanitizeVoice(parsed.voice),
+      speechRate: sanitizeRate(parsed.speechRate),
+      autoSpeak: typeof parsed.autoSpeak === 'boolean' ? parsed.autoSpeak : true,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -55,6 +81,9 @@ export function buildExport(settings: Settings, conversations: Conversation[]): 
     settings: {
       schemaVersion: 1,
       model: settings.model,
+      voice: settings.voice,
+      speechRate: settings.speechRate,
+      autoSpeak: settings.autoSpeak,
     },
     conversations,
   };

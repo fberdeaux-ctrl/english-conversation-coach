@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import type { Conversation, ModelId, Settings } from '../types';
+import type { Conversation, ModelId, Settings, VoicePreference } from '../types';
 import { AVAILABLE_MODELS } from '../types';
 import { completeChat, errorMessageFor } from '../services/mistralService';
+import { pickDefaultVoice, speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
+import { useEnglishVoices } from '../hooks/useEnglishVoices';
 import { buildExport, downloadExport } from '../services/storageService';
 import { CONNECTION_TEST_PROMPT } from '../services/prompts';
 import ErrorBanner from '../components/ErrorBanner';
@@ -13,15 +15,39 @@ interface SettingsScreenProps {
   onBack: () => void;
 }
 
+const VOICE_TEST_SENTENCE = 'Hello! This is a test of the selected voice. How does it sound to you?';
+
 export default function SettingsScreen({ settings, conversations, onSave, onBack }: SettingsScreenProps) {
   const [apiKey, setApiKey] = useState(settings.apiKey);
   const [model, setModel] = useState<ModelId>(settings.model);
+  const [voice, setVoice] = useState<VoicePreference | null>(settings.voice);
+  const [speechRate, setSpeechRate] = useState(settings.speechRate);
+  const [autoSpeak, setAutoSpeak] = useState(settings.autoSpeak);
   const [testState, setTestState] = useState<'idle' | 'loading' | 'success'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const voices = useEnglishVoices();
+
+  const selectedVoiceURI = voice?.voiceURI ?? pickDefaultVoice(voices)?.voiceURI ?? null;
+
+  const selectVoice = (voiceURI: string) => {
+    const found = voices.find((v) => v.voiceURI === voiceURI);
+    if (found) {
+      setVoice({ voiceURI: found.voiceURI, name: found.name, lang: found.lang });
+      setSaved(false);
+    }
+  };
 
   const save = () => {
-    onSave({ schemaVersion: 1, apiKey: apiKey.trim(), model });
+    const effectiveVoice =
+      voice ??
+      (selectedVoiceURI
+        ? (() => {
+            const found = voices.find((v) => v.voiceURI === selectedVoiceURI);
+            return found ? { voiceURI: found.voiceURI, name: found.name, lang: found.lang } : null;
+          })()
+        : null);
+    onSave({ schemaVersion: 1, apiKey: apiKey.trim(), model, voice: effectiveVoice, speechRate, autoSpeak });
     setSaved(true);
     setError(null);
   };
@@ -42,14 +68,36 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
     }
   };
 
+  const testVoice = () => {
+    const found = voices.find((v) => v.voiceURI === selectedVoiceURI) ?? null;
+    speakEnglish(
+      VOICE_TEST_SENTENCE,
+      {
+        voice: found ? { voiceURI: found.voiceURI, name: found.name, lang: found.lang } : null,
+        rate: speechRate,
+      },
+      {
+        onError: () => setError("La lecture de test a échoué. Vérifiez que des voix anglaises sont installées sur votre système."),
+      },
+    );
+  };
+
   const exportData = () => {
-    downloadExport(buildExport({ schemaVersion: 1, apiKey, model }, conversations));
+    downloadExport(
+      buildExport({ schemaVersion: 1, apiKey, model, voice, speechRate, autoSpeak }, conversations),
+    );
   };
 
   return (
     <div className="screen">
       <header className="header">
-        <button className="button-secondary" onClick={onBack}>
+        <button
+          className="button-secondary"
+          onClick={() => {
+            stopSpeaking();
+            onBack();
+          }}
+        >
           ← Accueil
         </button>
         <h1>Réglages</h1>
@@ -102,16 +150,74 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
         </section>
 
         <section className="settings-section">
+          <h2>Voix et lecture audio</h2>
+          <p className="settings-help">
+            L'API ne garantit pas le genre d'une voix : écoutez le bouton « Tester la voix » pour confirmer
+            que la voix vous convient. Microsoft Zira est proposée par défaut si elle est disponible, sinon
+            Google US English.
+          </p>
+          {voices.length === 0 ? (
+            <p className="settings-help">Aucune voix anglaise détectée sur ce système.</p>
+          ) : (
+            <div className="voice-list" role="radiogroup" aria-label="Voix anglaises">
+              {voices.map((v) => (
+                <label key={v.voiceURI} className="voice-item">
+                  <input
+                    type="radio"
+                    name="voice"
+                    value={v.voiceURI}
+                    checked={selectedVoiceURI === v.voiceURI}
+                    onChange={() => selectVoice(v.voiceURI)}
+                  />
+                  <span className="voice-name">{v.name}</span>
+                  <span className="voice-lang">{v.lang}</span>
+                </label>
+              ))}
+            </div>
+          )}
+          <div className="button-row">
+            <button className="button-secondary" onClick={testVoice} disabled={voices.length === 0}>
+              🔊 Tester la voix
+            </button>
+          </div>
+          <label className="field">
+            <span>Vitesse de lecture : {speechRate.toFixed(1)}×</span>
+            <input
+              type="range"
+              min={0.5}
+              max={2}
+              step={0.1}
+              value={speechRate}
+              onChange={(e) => setSpeechRate(Number(e.target.value))}
+            />
+          </label>
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={autoSpeak}
+              onChange={(e) => setAutoSpeak(e.target.checked)}
+            />
+            <span>Lire automatiquement les réponses de l'IA (les corrections ne sont jamais lues)</span>
+          </label>
+        </section>
+
+        <section className="settings-section">
           <h2>Données</h2>
           <p className="settings-help">
             {conversations.length} conversation{conversations.length > 1 ? 's' : ''} stockée
             {conversations.length > 1 ? 's' : ''} localement. L'export JSON contient les conversations, les
-            corrections et le modèle choisi — jamais la clé API.
+            corrections et les réglages non sensibles (modèle, voix, vitesse) — jamais la clé API.
           </p>
           <button className="button-secondary" onClick={exportData} disabled={conversations.length === 0}>
             Exporter les données (JSON)
           </button>
         </section>
+
+        <div className="button-row">
+          <button className="button-primary" onClick={save}>
+            Enregistrer les réglages
+          </button>
+        </div>
       </main>
     </div>
   );

@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Conversation, Message, Settings } from '../types';
 import { completeChat, errorMessageFor, toApiMessages } from '../services/mistralService';
 import { parseCorrectionOnly, parseStructuredReply } from '../services/correctionParser';
+import { speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
+import { useDictation } from '../hooks/useDictation';
 import { CORRECTION_RETRY_PROMPT, SYSTEM_PROMPT } from '../services/prompts';
 import MessageBubble from '../components/MessageBubble';
 import ErrorBanner from '../components/ErrorBanner';
+import MicroButton from '../components/MicroButton';
+import SubtitleBar from '../components/SubtitleBar';
 
 interface ChatScreenProps {
   conversation: Conversation;
@@ -24,11 +28,81 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [subtitleText, setSubtitleText] = useState<string | null>(null);
+  const [wordCharIndex, setWordCharIndex] = useState<number | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const dictationBaseRef = useRef('');
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [conversation.messages.length, isLoading]);
+
+  const stopReading = useCallback(() => {
+    stopSpeaking();
+    setSpeakingId(null);
+    setSubtitleText(null);
+    setWordCharIndex(null);
+    setIsAudioPlaying(false);
+  }, []);
+
+  const readAloud = useCallback(
+    (message: Message) => {
+      stopSpeaking();
+      setSpeakingId(message.id);
+      setSubtitleText(message.content);
+      setWordCharIndex(null);
+      setIsAudioPlaying(false);
+      speakEnglish(
+        message.content,
+        { voice: settings.voice, rate: settings.speechRate },
+        {
+          onStart: () => setIsAudioPlaying(true),
+          onEnd: () => {
+            setIsAudioPlaying(false);
+            setSpeakingId(null);
+            setSubtitleText(null);
+            setWordCharIndex(null);
+          },
+          onError: () => {
+            setIsAudioPlaying(false);
+            setSpeakingId(null);
+            setSubtitleText(null);
+            setWordCharIndex(null);
+            setError('La lecture audio a échoué. Vérifiez les voix disponibles dans les Réglages.');
+          },
+          onBoundary: (charIndex) => setWordCharIndex(charIndex),
+        },
+      );
+    },
+    [settings.voice, settings.speechRate],
+  );
+
+  const { micState, start, stop, abort, resetError } = useDictation({
+    onTranscript: (text) => {
+      // La transcription (intermédiaire puis finale) reste modifiable dans le
+      // champ de saisie : rien n'est envoyé sans clic sur « Envoyer ».
+      setInput(dictationBaseRef.current + text);
+    },
+    onError: (message) => setError(message),
+  });
+
+  // Arrêt propre de la dictée et de la lecture à la destruction du composant
+  // (changement d'écran, fermeture, navigation).
+  useEffect(() => {
+    return () => {
+      abort();
+      stopSpeaking();
+    };
+  }, [abort]);
+
+  const startDictation = () => {
+    dictationBaseRef.current = input.trim() ? `${input.trim()} ` : '';
+    setError(null);
+    resetError();
+    start();
+  };
 
   const patchMessage = (messageId: string, patch: Partial<Message>): Conversation => ({
     ...conversation,
@@ -44,6 +118,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       return;
     }
 
+    abort();
+    stopReading();
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
@@ -86,6 +162,11 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
         updatedAt: new Date().toISOString(),
         messages: [...updatedMessages, assistantMessage],
       });
+      // Seule la réponse de l'IA est lue : les corrections restent visibles
+      // à l'écran mais ne sont jamais lues automatiquement.
+      if (settings.autoSpeak) {
+        readAloud(assistantMessage);
+      }
     } catch (e) {
       setError(errorMessageFor(e));
     } finally {
@@ -141,7 +222,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
           <div className="message-list">
             {conversation.messages.length === 0 && (
               <p className="empty-state">
-                Écrivez votre premier message en anglais pour démarrer la conversation.
+                Écrivez ou dictez votre premier message en anglais pour démarrer la conversation.
               </p>
             )}
             {conversation.messages.map((message) => (
@@ -150,11 +231,22 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
                 message={message}
                 onRetryCorrection={retryCorrection}
                 retryingCorrectionId={retryingId}
+                isSpeaking={speakingId === message.id}
+                onListen={message.role === 'assistant' ? readAloud : undefined}
               />
             ))}
             {isLoading && <p className="loading-indicator">L'IA réfléchit…</p>}
             <div ref={bottomRef} />
           </div>
+
+          {subtitleText !== null && (
+            <SubtitleBar
+              text={subtitleText}
+              wordCharIndex={wordCharIndex}
+              isAudioPlaying={isAudioPlaying}
+              onStop={stopReading}
+            />
+          )}
 
           <div className="input-bar">
             <textarea
@@ -166,10 +258,11 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
                   void send();
                 }
               }}
-              placeholder="Écrivez en anglais… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)"
+              placeholder="Écrivez ou dictez en anglais… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)"
               rows={2}
               disabled={isLoading}
             />
+            <MicroButton state={micState} onStart={startDictation} onStop={stop} />
             <button className="button-primary" onClick={() => void send()} disabled={isLoading || !input.trim()}>
               Envoyer
             </button>
