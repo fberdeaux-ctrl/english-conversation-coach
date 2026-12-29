@@ -11,6 +11,8 @@ const settings: Settings = {
   autoSpeak: true,
   voiceCommand: 'Stop',
   autoResumeMic: true,
+  ttsProvider: 'mistral',
+  mistralVoice: { id: 'voice_478', name: 'Sheila', accent: 'Anglais américain (US)' },
 };
 
 const conversations: Conversation[] = [
@@ -46,6 +48,8 @@ describe('buildExport', () => {
       autoSpeak: true,
       voiceCommand: 'Stop',
       autoResumeMic: true,
+      ttsProvider: 'mistral',
+      mistralVoice: { id: 'voice_478', name: 'Sheila', accent: 'Anglais américain (US)' },
     });
     expect(JSON.stringify(exported)).not.toContain(settings.apiKey);
     expect(JSON.stringify(exported)).not.toContain('apiKey');
@@ -88,6 +92,8 @@ describe('loadSettings (migration des reglages Phase 2 vers Phase 3)', () => {
     expect(s.voice).toBeNull();
     expect(s.voiceCommand).toBe('Stop');
     expect(s.autoResumeMic).toBe(true);
+    expect(s.ttsProvider).toBe('browser');
+    expect(s.mistralVoice).toBeNull();
     expect(s.model).toBe('mistral-large-latest');
     expect(s.apiKey).toBe('k');
     vi.unstubAllGlobals();

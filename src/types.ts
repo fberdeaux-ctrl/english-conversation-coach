@@ -1,5 +1,13 @@
 export type ModelId = 'mistral-small-latest' | 'mistral-large-latest';
 
+export type TtsProvider = 'browser' | 'mistral';
+
+export interface MistralVoicePreference {
+  id: string;
+  name: string;
+  accent: string;
+}
+
 export const AVAILABLE_MODELS: { id: ModelId; label: string }[] = [
   { id: 'mistral-small-latest', label: 'Mistral Small (recommandé, économique)' },
   { id: 'mistral-large-latest', label: 'Mistral Large (plus puissant, plus coûteux)' },
@@ -20,6 +28,8 @@ export interface Settings {
   autoSpeak: boolean;
   voiceCommand: string;
   autoResumeMic: boolean;
+  ttsProvider: TtsProvider;
+  mistralVoice: MistralVoicePreference | null;
 }
 
 export interface Correction {
@@ -57,6 +67,8 @@ export interface ExportFile {
     autoSpeak: boolean;
     voiceCommand: string;
     autoResumeMic: boolean;
+    ttsProvider: TtsProvider;
+    mistralVoice: MistralVoicePreference | null;
   };
   conversations: Conversation[];
 }

@@ -15,7 +15,18 @@ export const DEFAULT_SETTINGS: Settings = {
   autoSpeak: true,
   voiceCommand: DEFAULT_VOICE_COMMAND,
   autoResumeMic: true,
+  ttsProvider: 'browser',
+  mistralVoice: null,
 };
+
+function sanitizeMistralVoice(value: unknown): Settings['mistralVoice'] {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.id === 'string' && typeof v.name === 'string' && typeof v.accent === 'string') {
+    return { id: v.id, name: v.name, accent: v.accent };
+  }
+  return null;
+}
 
 function sanitizeVoice(value: unknown): Settings['voice'] {
   if (typeof value !== 'object' || value === null) return null;
@@ -52,6 +63,8 @@ export function loadSettings(): Settings {
           ? parsed.voiceCommand
           : DEFAULT_VOICE_COMMAND,
       autoResumeMic: typeof parsed.autoResumeMic === 'boolean' ? parsed.autoResumeMic : true,
+      ttsProvider: parsed.ttsProvider === 'mistral' ? 'mistral' : 'browser',
+      mistralVoice: sanitizeMistralVoice(parsed.mistralVoice),
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -94,6 +107,8 @@ export function buildExport(settings: Settings, conversations: Conversation[]): 
       autoSpeak: settings.autoSpeak,
       voiceCommand: settings.voiceCommand,
       autoResumeMic: settings.autoResumeMic,
+      ttsProvider: settings.ttsProvider,
+      mistralVoice: settings.mistralVoice,
     },
     conversations,
   };

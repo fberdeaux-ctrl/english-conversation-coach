@@ -18,7 +18,16 @@ Application web personnelle d'apprentissage de l'anglais (niveau B1-B2) : conver
 - **Sous-titres anglais** : la réponse en cours de lecture est affichée et sa bulle est mise en évidence. Surbrillance **mot par mot uniquement si les événements `boundary` sont réellement émis** par le navigateur ; sinon le sous-titre complet reste affiché pendant toute la lecture. Les corrections restent visibles à l'écran mais ne sont **jamais lues automatiquement**.
 - **Visualiseur d'onde** : animation type égaliseur pendant la lecture, démarrée par `onstart` et arrêtée par `onend`/`onerror`.
 
-> **LIMITATION — visualiseur SIMULÉ** : `speechSynthesis` ne donne aucun accès au signal audio (impossible d'y brancher un analyseur Web Audio). Le visualiseur est donc une **animation CSS simulée**, pilotée par les événements de début/fin de lecture — **ce n'est pas une analyse du son réel**. Ce choix est assumé et signalé dans l'interface (« animation simulée ») et dans le code (`WaveformVisualizer.tsx`, `speechSynthesisService.ts`).
+> **Visualiseur — deux modes étiquetés** : avec le fournisseur « Navigateur » (`speechSynthesis` ne donne aucun accès au signal audio), le visualiseur est une **animation CSS simulée**. Avec le fournisseur « Mistral Voxtral », il est branché sur un **AnalyserNode Web Audio** et analyse le **vrai signal** de l'MP3 en cours de lecture. Le mode actif est toujours affiché sous l'animation (« animation simulée » / « signal audio réel (Web Audio) »).
+
+## Spike Voxtral TTS — fournisseur audio sélectionnable
+
+- **Deux fournisseurs** au choix dans les Réglages : « Navigateur » (speechSynthesis, repli conservé) et « Mistral Voxtral » (vrai MP3 généré par l'API). Aucun basculement silencieux : en cas d'échec Mistral, message français clair + proposition explicite de retour au fournisseur « Navigateur », sans boucle de nouvelles tentatives.
+- **Proxy local** `server/tts-proxy.mjs` : écoute **uniquement sur 127.0.0.1:8787**, expose `POST /api/tts` et `GET /api/health`. Il appelle `POST https://api.mistral.ai/v1/audio/speech` avec les champs bruts `model`, `input`, `voice_id`, `response_format: "mp3"` (et `language` optionnel), puis **décode le `audio_data` base64** de la réponse JSON et retourne un binaire `audio/mpeg` au frontend. Erreurs 401/403/404/429/réseau/génération mappées en messages français. **La clé est lue dans `MISTRAL_API_KEY` côté serveur uniquement** : jamais dans le code React, le bundle, localStorage, les logs ou les exports. Vite relaie `/api` vers le proxy en dev et en preview.
+- **Modèle utilisé : `voxtral-mini-tts-3-1`** (accepté par l'API lors du test ; configurable via `TTS_MODEL`). Format : **MP3** (`response_format: "mp3"`).
+- **Voix de test documentées** (même phrase pour toutes) : Sheila `voice_478` (US), Margaret `voice_447` (US), Mary `voice_1787` (UK) — bouton « Écouter » par voix, voix préférée persistée (nom, accent, identifiant affichés).
+- **Lecture frontend** : `HTMLAudioElement` + Web Audio, jamais speechSynthesis pour ce fournisseur. Arrêt de l'audio précédent avant chaque nouvelle lecture, révocation des URLs objet, états génération/lecture/arrêt/erreur, bouton d'arrêt immédiat.
+- **Sous-titres et micro** : sous-titre complet pendant la lecture (l'API ne fournit **pas de timestamps** → pas de surbrillance mot à mot). Seule la **fin naturelle** de l'audio (`ended`) peut planifier la reprise automatique du micro (si le réglage est actif) ; après arrêt manuel, erreur ou annulation, **aucune reprise automatique**.
 
 ## Installation et lancement
 
@@ -29,12 +38,22 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # typecheck strict + build de production
 npm run preview    # sert le build sur http://localhost:4173
-npm test           # tests unitaires (43 tests)
+npm test           # tests unitaires (48 tests)
+```
+
+**Pour le fournisseur « Mistral Voxtral »** (second terminal) :
+
+```bash
+# 1. Créer le fichier .env à partir de .env.example et y mettre votre clé :
+#    MISTRAL_API_KEY=votre_cle
+# 2. Lancer le proxy local (127.0.0.1:8787) :
+node --env-file=.env server/tts-proxy.mjs
+#    ou, si les variables sont déjà dans l'environnement : npm run proxy
 ```
 
 ## Configuration
 
-Aucune variable d'environnement requise (voir `.env.example`). Dans l'app : **Réglages** → collez votre clé API Mistral (créée sur [console.mistral.ai](https://console.mistral.ai)) → choisissez le modèle → « Tester la connexion » → « Enregistrer ».
+Deux clés, deux emplacements : la clé de **conversation** est saisie dans l'app (localStorage du navigateur) ; la clé du **proxy audio Voxtral** est dans le `.env` côté serveur (voir `.env.example`). Dans l'app : **Réglages** → collez votre clé API Mistral (créée sur [console.mistral.ai](https://console.mistral.ai)) → choisissez le modèle → « Tester la connexion » → « Enregistrer ».
 
 La clé est stockée uniquement dans le `localStorage` de votre navigateur : jamais dans le code, jamais commitée, jamais dans les exports.
 
@@ -55,7 +74,7 @@ src/
 │   ├── CorrectionCard.tsx          # Correction ou état « indisponible » + redemande
 │   ├── MicroButton.tsx             # Bouton micro à 5 états explicites
 │   ├── SubtitleBar.tsx             # Sous-titre + surbrillance mot à mot conditionnelle
-│   ├── WaveformVisualizer.tsx      # Égaliseur SIMULÉ (pas d'analyse audio réelle)
+│   ├── WaveformVisualizer.tsx      # Égaliseur : signal RÉEL (Web Audio) ou simulé étiqueté
 │   └── ErrorBanner.tsx
 ├── hooks/
 │   ├── useDictation.ts             # Machine à états de la reconnaissance vocale
@@ -65,15 +84,25 @@ src/
     ├── correctionParser.ts         # Parsing/validation du JSON structuré (pur, testé)
     ├── speechRecognitionService.ts # Web Speech API : fabrique, états, messages d'erreur FR
     ├── speechSynthesisService.ts   # Voix, lecture annulable, pickDefaultVoice, getWordSpan (purs, testés)
-    ├── storageService.ts           # localStorage (migration Phase 2→3) + export sans clé API
+    ├── mistralTtsService.ts        # Client /api/tts : catalogue voix, erreurs typées (pur, testé)
+    ├── audioPlayer.ts              # Lecteur MP3 : HTMLAudioElement + AnalyserNode, URLs révoquées
+    ├── autoResumePolicy.ts         # Politique de reprise du micro (pure, testée)
+    ├── voiceCommandService.ts      # Détection de la commande vocale (pure, testée)
+    ├── storageService.ts           # localStorage (migrations) + export sans clé API
     └── prompts.ts                  # Prompts système (conversation + redemande de correction)
 ```
+
+```
+server/
+└── tts-proxy.mjs               # Proxy local 127.0.0.1:8787 : POST /api/tts, clé côté serveur
 
 ## Tests effectués
 
 - **Spike API (exécuté)** : POST + preflight OPTIONS validés (CORS ouvert, appel direct navigateur viable).
 - **Spike JSON structuré (exécuté)** : cas erreur et cas correct conformes au schéma.
-- **Tests unitaires — 43 tests (`npm test`)** : parsing JSON structuré et replis, redemande de correction, export sans clé API, migration des réglages (défauts 0,9 / autoSpeak / voix / commande « Stop » / reprise auto activée), sélection de la voix par défaut, surbrillance mot à mot (`getWordSpan`), accumulation de transcription sans doublon (`accumulateTranscript`), messages d'erreur micro, détection de la commande vocale (`extractVoiceCommand`), politique de reprise automatique (`canAutoResume` : chaque condition d'interdiction testée).
+- **Tests unitaires — 48 tests (`npm test`)** : parsing JSON structuré et replis, redemande de correction, export sans clé API, migration des réglages (défauts 0,9 / autoSpeak / voix / commande « Stop » / reprise auto / fournisseur « browser »), sélection de la voix par défaut, surbrillance mot à mot (`getWordSpan`), accumulation de transcription sans doublon (`accumulateTranscript`), messages d'erreur micro, détection de la commande vocale (`extractVoiceCommand`), politique de reprise automatique (`canAutoResume`), mappage des erreurs TTS et catalogue des voix (`mistralTtsService`).
+- **Spike Voxtral (exécuté)** : appel direct `POST /v1/audio/speech` en `voxtral-mini-tts-3-1` → 200, JSON `audio_data` base64 décodé en MP3 valide ; proxy testé de bout en bout en loopback → 200 `audio/mpeg` (18 867 octets, en-tête ID3 valide) et erreur 404 (voix invalide) correctement mappée en français. **Coût des tests : 2 générations, ~66 caractères au total** (25 + 41), plus des appels refusés (401/404) sans génération. Tests réalisés avec le credential du sandbox, **pas avec votre clé**.
+- **Erreur rencontrée pendant les tests** : le `fetch` Node du proxy recevait un 401 dans le sandbox (le proxy de sortie y est ignoré par Node) → corrigé par un support optionnel de `HTTPS_PROXY` via `undici` (dépendance optionnelle, sans effet hors proxy d'entreprise).
 - **Typecheck strict + build de production** : `npm run build`.
 - **Diagnostic navigateur (exécuté par l'utilisateur)** : SpeechRecognition disponible, micro OK, speechSynthesis audible, 6 voix anglaises (Microsoft Mark/Zira/David, Google US English, 2× Google UK English).
 
@@ -110,6 +139,16 @@ src/
 - [ ] **Erreur API ou erreur de synthèse** : message clair, pas de boucle de tentatives.
 - [ ] **Navigateur refusant la reprise** : bouton « 🎙️ Reprendre le micro » visible avec message explicite.
 - [ ] **Changement d'écran / destruction** : quitter la conversation pendant un tour → micro libéré, aucune reprise.
+- [ ] **Fournisseur audio** : Réglages → basculer « Navigateur » / « Mistral Voxtral » (proxy lancé avec `node --env-file=.env server/tts-proxy.mjs`).
+- [ ] **Voix Mistral** : écouter Sheila, Margaret et Mary avec la même phrase ; choisir sa préférée → retrouvée après rechargement (nom, accent, ID affichés).
+- [ ] **Vraie réponse lue en MP3** : envoyer un message avec le fournisseur Mistral → états « Génération audio Mistral… » puis lecture.
+- [ ] **Arrêt manuel de l'audio** : le bouton d'arrêt interrompt immédiatement, sans reprise automatique du micro.
+- [ ] **Visualiseur** : « signal audio réel (Web Audio) » avec Mistral, « animation simulée » avec Navigateur.
+- [ ] **Sous-titres** : texte affiché pendant la lecture MP3 (pas de surbrillance mot à mot attendue, pas de timestamps API).
+- [ ] **Reprise du micro** : après la fin naturelle de l'MP3 si le réglage est actif ; aucune reprise après arrêt manuel ou erreur.
+- [ ] **Retour au fournisseur Navigateur** : la lecture speechSynthesis fonctionne à nouveau immédiatement.
+- [ ] **Clé serveur invalide / accès refusé** : message d'erreur français clair, conversation texte conservée, pas de bascule silencieuse.
+- [ ] **Export JSON** : toujours sans clé API (ni celle du navigateur ni celle du proxy).
 - [ ] **Choix de la voix** : Réglages → les 6 voix anglaises s'affichent avec nom complet et langue ; Zira est sélectionnée par défaut.
 - [ ] **Tester la voix** : le bouton fait lire une phrase avec la voix sélectionnée et la vitesse courante.
 - [ ] **Vitesse** : déplacer le curseur (0,5–2) puis tester la voix → le débit change ; la valeur est conservée après rechargement.
@@ -135,6 +174,11 @@ src/
 - **Relances automatiques plafonnées** : après 5 interruptions en 10 s, le mode continu se coupe avec un message (protection anti-boucle) ; l'utilisateur relance manuellement.
 - **Reprise automatique parfois refusée par le navigateur** (redémarrage de la reconnaissance sans nouveau geste utilisateur) : dans ce cas l'app ne boucle pas et affiche le bouton « Reprendre le micro » ; le comportement exact varie selon Chrome/Edge et les versions.
 - **Délai de reprise fixe de 400 ms** après `onend` : selon les systèmes, la fin audio réelle peut légèrement déborder ce délai.
+- **Autoplay navigateur** : la lecture MP3 Mistral peut être bloquée sans geste utilisateur récent (politique d'autoplay) ; l'erreur est affichée avec l'instruction de cliquer dans la page puis réessayer.
+- **Pas de timestamps API Voxtral** : pas de surbrillance mot à mot avec ce fournisseur (sous-titre complet uniquement).
+- **Clé de conversation toujours côté navigateur** (localStorage) : seule la clé du proxy TTS est côté serveur. Pour un déploiement public, les deux devraient passer par un backend.
+- **Tests audio réalisés avec le credential du sandbox**, pas avec votre clé : l'accès de VOTRE clé à l'API audio (facturation, crédits, modèle) reste à vérifier chez vous — en cas de 403, réglez la facturation dans Mistral Studio.
+- **undici (optionnel)** : utilisé uniquement si `HTTPS_PROXY` est défini (proxy d'entreprise) ; sans effet sinon.
 - Pendant l'écoute, toute frappe au clavier dans le champ peut être écrasée par la transcription en cours (le texte dicté est reconstruit à chaque résultat).
 - Pas de streaming des réponses, pas d'import JSON, pas de thèmes de conversation, mobile non optimisé.
 - Historique API limité aux 20 derniers messages ; une seule erreur corrigée par message (choix pédagogique).

@@ -1,11 +1,19 @@
-import { useState } from 'react';
-import type { Conversation, ModelId, Settings, VoicePreference } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import type { Conversation, MistralVoicePreference, ModelId, Settings, TtsProvider, VoicePreference } from '../types';
 import { AVAILABLE_MODELS } from '../types';
 import { completeChat, errorMessageFor } from '../services/mistralService';
 import { pickDefaultVoice, speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
 import { useEnglishVoices } from '../hooks/useEnglishVoices';
 import { buildExport, DEFAULT_VOICE_COMMAND, downloadExport } from '../services/storageService';
 import { CONNECTION_TEST_PROMPT } from '../services/prompts';
+import {
+  MISTRAL_VOICES,
+  VOICE_TEST_PHRASE,
+  generateSpeech,
+  ttsErrorMessage,
+  type MistralVoice,
+} from '../services/mistralTtsService';
+import { AudioPlayer } from '../services/audioPlayer';
 import ErrorBanner from '../components/ErrorBanner';
 
 interface SettingsScreenProps {
@@ -17,6 +25,8 @@ interface SettingsScreenProps {
 
 const VOICE_TEST_SENTENCE = 'Hello! This is a test of the selected voice. How does it sound to you?';
 
+type MistralTestStatus = 'idle' | 'generating' | 'playing' | 'error';
+
 export default function SettingsScreen({ settings, conversations, onSave, onBack }: SettingsScreenProps) {
   const [apiKey, setApiKey] = useState(settings.apiKey);
   const [model, setModel] = useState<ModelId>(settings.model);
@@ -25,10 +35,27 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   const [autoSpeak, setAutoSpeak] = useState(settings.autoSpeak);
   const [voiceCommand, setVoiceCommand] = useState(settings.voiceCommand);
   const [autoResumeMic, setAutoResumeMic] = useState(settings.autoResumeMic);
+  const [ttsProvider, setTtsProvider] = useState<TtsProvider>(settings.ttsProvider);
+  const [mistralVoice, setMistralVoice] = useState<MistralVoicePreference | null>(settings.mistralVoice);
+  const [mistralTestStatus, setMistralTestStatus] = useState<MistralTestStatus>('idle');
+  const [mistralTestError, setMistralTestError] = useState<string | null>(null);
   const [testState, setTestState] = useState<'idle' | 'loading' | 'success'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const voices = useEnglishVoices();
+  const mistralTestPlayerRef = useRef<AudioPlayer | null>(null);
+
+  const getMistralTestPlayer = () => {
+    if (!mistralTestPlayerRef.current) mistralTestPlayerRef.current = new AudioPlayer();
+    return mistralTestPlayerRef.current;
+  };
+
+  useEffect(() => {
+    return () => {
+      mistralTestPlayerRef.current?.dispose();
+      mistralTestPlayerRef.current = null;
+    };
+  }, []);
 
   const selectedVoiceURI = voice?.voiceURI ?? pickDefaultVoice(voices)?.voiceURI ?? null;
 
@@ -37,6 +64,33 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
     if (found) {
       setVoice({ voiceURI: found.voiceURI, name: found.name, lang: found.lang });
       setSaved(false);
+    }
+  };
+
+  const selectMistralVoice = (v: MistralVoice) => {
+    setMistralVoice({ id: v.id, name: v.name, accent: v.accent });
+    setSaved(false);
+  };
+
+  /** Écoute de la phrase de test avec une voix Mistral, via le proxy local. */
+  const testMistralVoice = async (v: MistralVoice) => {
+    const player = getMistralTestPlayer();
+    player.stop();
+    setMistralTestError(null);
+    setMistralTestStatus('generating');
+    try {
+      const blob = await generateSpeech(VOICE_TEST_PHRASE, v.id, 'en');
+      await player.play(blob, {
+        onPlay: () => setMistralTestStatus('playing'),
+        onEnded: () => setMistralTestStatus('idle'),
+        onError: (message) => {
+          setMistralTestStatus('error');
+          setMistralTestError(message);
+        },
+      });
+    } catch (e) {
+      setMistralTestStatus('error');
+      setMistralTestError(ttsErrorMessage(e));
     }
   };
 
@@ -58,6 +112,8 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
       autoSpeak,
       voiceCommand: voiceCommand.trim() || DEFAULT_VOICE_COMMAND,
       autoResumeMic,
+      ttsProvider,
+      mistralVoice,
     });
     setSaved(true);
     setError(null);
@@ -96,22 +152,33 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
   const exportData = () => {
     downloadExport(
       buildExport(
-        { schemaVersion: 1, apiKey, model, voice, speechRate, autoSpeak, voiceCommand, autoResumeMic },
+        {
+          schemaVersion: 1,
+          apiKey,
+          model,
+          voice,
+          speechRate,
+          autoSpeak,
+          voiceCommand,
+          autoResumeMic,
+          ttsProvider,
+          mistralVoice,
+        },
         conversations,
       ),
     );
   };
 
+  const goBack = () => {
+    stopSpeaking();
+    mistralTestPlayerRef.current?.stop();
+    onBack();
+  };
+
   return (
     <div className="screen">
       <header className="header">
-        <button
-          className="button-secondary"
-          onClick={() => {
-            stopSpeaking();
-            onBack();
-          }}
-        >
+        <button className="button-secondary" onClick={goBack}>
           ← Accueil
         </button>
         <h1>Réglages</h1>
@@ -164,8 +231,92 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
         </section>
 
         <section className="settings-section">
-          <h2>Voix et lecture audio</h2>
+          <h2>Fournisseur audio (lecture des réponses)</h2>
+          <div className="voice-list" role="radiogroup" aria-label="Fournisseur audio">
+            <label className="voice-item">
+              <input
+                type="radio"
+                name="ttsProvider"
+                checked={ttsProvider === 'browser'}
+                onChange={() => {
+                  setTtsProvider('browser');
+                  setSaved(false);
+                }}
+              />
+              <span className="voice-name">Navigateur (speechSynthesis)</span>
+              <span className="voice-lang">repli, aucune configuration</span>
+            </label>
+            <label className="voice-item">
+              <input
+                type="radio"
+                name="ttsProvider"
+                checked={ttsProvider === 'mistral'}
+                onChange={() => {
+                  setTtsProvider('mistral');
+                  setSaved(false);
+                }}
+              />
+              <span className="voice-name">Mistral Voxtral (MP3 généré par l'API)</span>
+              <span className="voice-lang">nécessite le proxy local</span>
+            </label>
+          </div>
           <p className="settings-help">
+            Avec « Mistral Voxtral », l'audio est généré par l'API Mistral via le proxy local
+            (« npm run proxy » dans un second terminal). La clé API du proxy reste côté serveur
+            (variable d'environnement) : elle n'est jamais dans le navigateur, le bundle ou les exports.
+            En cas d'échec, un message explicite s'affiche et vous pouvez revenir au fournisseur
+            « Navigateur » — aucun basculement silencieux.
+          </p>
+
+          {ttsProvider === 'mistral' && (
+            <div className="mistral-voices">
+              <h3>Test des voix Mistral</h3>
+              <p className="settings-help">
+                Phrase de test identique pour toutes les voix :<br />
+                <em>« {VOICE_TEST_PHRASE} »</em>
+              </p>
+              <div className="voice-list" role="radiogroup" aria-label="Voix Mistral">
+                {MISTRAL_VOICES.map((v) => (
+                  <div key={v.id} className="voice-item">
+                    <input
+                      type="radio"
+                      name="mistralVoice"
+                      checked={mistralVoice?.id === v.id}
+                      onChange={() => selectMistralVoice(v)}
+                      aria-label={`Choisir ${v.name}`}
+                    />
+                    <span className="voice-name">
+                      {v.name} <span className="voice-lang">{v.accent}</span>
+                      <br />
+                      <span className="voice-lang">ID : {v.id}</span>
+                    </span>
+                    <button
+                      className="button-secondary"
+                      onClick={() => void testMistralVoice(v)}
+                      disabled={mistralTestStatus === 'generating'}
+                    >
+                      🔊 Écouter
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {mistralTestStatus === 'generating' && <p className="settings-help">Génération audio en cours…</p>}
+              {mistralTestStatus === 'playing' && <p className="settings-help">Lecture en cours…</p>}
+              {mistralTestStatus === 'error' && mistralTestError && (
+                <p className="settings-help mistral-test-error">{mistralTestError}</p>
+              )}
+              <p className="settings-help">
+                Sélectionnez votre voix préférée avec le bouton radio puis enregistrez : elle sera
+                retrouvée après rechargement.
+              </p>
+            </div>
+          )}
+        </section>
+
+        <section className="settings-section">
+          <h2>Voix navigateur (fournisseur « Navigateur »)</h2>
+          <p className="settings-help">
+            Ces réglages s'appliquent lorsque le fournisseur « Navigateur » est sélectionné.
             L'API ne garantit pas le genre d'une voix : écoutez le bouton « Tester la voix » pour confirmer
             que la voix vous convient. Microsoft Zira est proposée par défaut si elle est disponible, sinon
             Google US English.
@@ -258,7 +409,7 @@ export default function SettingsScreen({ settings, conversations, onSave, onBack
           <p className="settings-help">
             {conversations.length} conversation{conversations.length > 1 ? 's' : ''} stockée
             {conversations.length > 1 ? 's' : ''} localement. L'export JSON contient les conversations, les
-            corrections et les réglages non sensibles (modèle, voix, vitesse) — jamais la clé API.
+            corrections et les réglages non sensibles (modèle, voix, fournisseur audio) — jamais la clé API.
           </p>
           <button className="button-secondary" onClick={exportData} disabled={conversations.length === 0}>
             Exporter les données (JSON)

@@ -643,3 +643,12 @@ button:disabled {
   color: var(--color-text-secondary);
   font-weight: 600;
 }
+
+.mistral-voices h3 {
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+
+.mistral-test-error {
+  color: var(--color-error-text);
+}

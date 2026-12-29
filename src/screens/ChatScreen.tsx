@@ -3,6 +3,8 @@ import type { Conversation, Message, Settings } from '../types';
 import { completeChat, errorMessageFor, toApiMessages } from '../services/mistralService';
 import { parseCorrectionOnly, parseStructuredReply } from '../services/correctionParser';
 import { speakEnglish, stopSpeaking } from '../services/speechSynthesisService';
+import { generateSpeech, ttsErrorMessage } from '../services/mistralTtsService';
+import { AudioPlayer } from '../services/audioPlayer';
 import { canAutoResume } from '../services/autoResumePolicy';
 import type { MicState } from '../services/speechRecognitionService';
 import { useDictation } from '../hooks/useDictation';
@@ -52,6 +54,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   const [phase, setPhase] = useState<ConversationPhase>('idle');
   const [showResumeButton, setShowResumeButton] = useState(false);
   const [manuallyStopped, setManuallyStopped] = useState(false);
+  const [ttsStatus, setTtsStatus] = useState<'idle' | 'generating' | 'playing' | 'error'>('idle');
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const dictationBaseRef = useRef('');
@@ -72,6 +76,11 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   // évite tout problème d'ordre de déclaration dans les closures.
   const suspendRef = useRef<() => void>(() => {});
   const resumeRef = useRef<() => boolean>(() => false);
+  const audioPlayerRef = useRef<AudioPlayer | null>(null);
+  const getAudioPlayer = () => {
+    if (!audioPlayerRef.current) audioPlayerRef.current = new AudioPlayer();
+    return audioPlayerRef.current;
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -89,6 +98,9 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
     responseIdRef.current++;
     clearResumeTimer();
     stopSpeaking();
+    audioPlayerRef.current?.stop();
+    setTtsStatus('idle');
+    setAnalyser(null);
     setSpeakingId(null);
     setSubtitleText(null);
     setWordCharIndex(null);
@@ -131,13 +143,21 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   };
 
   /**
-   * Lit une réponse. responseId n'est fourni que pour les réponses du tour en
-   * cours (pas pour une réécoute manuelle) : seule une utterance à jour peut
-   * déclencher la reprise automatique, y compris après une annulation ou une
-   * nouvelle réponse pendant une ancienne lecture.
+   * Lecture d'une réponse selon le fournisseur audio choisi.
+   * responseId n'est fourni que pour les réponses du tour en cours (pas pour
+   * une réécoute manuelle) : seule une lecture à jour peut déclencher la
+   * reprise automatique du micro.
    */
   const readAloud = (message: Message, responseId?: number) => {
+    if (settings.ttsProvider === 'mistral') {
+      void readAloudMistral(message, responseId);
+      return;
+    }
+    // Fournisseur « Navigateur » : speechSynthesis (chemin historique).
     stopSpeaking();
+    audioPlayerRef.current?.stop();
+    setTtsStatus('idle');
+    setAnalyser(null);
     setSpeakingId(message.id);
     setSubtitleText(message.content);
     setWordCharIndex(null);
@@ -169,6 +189,77 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
         onBoundary: (charIndex) => setWordCharIndex(charIndex),
       },
     );
+  };
+
+  /**
+   * Fournisseur « Mistral Voxtral » : MP3 généré par l'API via le proxy local,
+   * lu avec HTMLAudioElement + Web Audio (jamais speechSynthesis).
+   * - L'API ne fourni pas de timestamps : pas de surbrillance mot à mot,
+   *   le sous-titre complet reste affiché pendant toute la lecture.
+   * - Seule la fin NATURELLE (onEnded) peut planifier la reprise du micro.
+   * - Erreur ou annulation : message clair, proposal explicite de retour au
+   *   fournisseur « Navigateur », aucune reprise automatique, aucun basculement
+   *   silencieux et aucune boucle de nouvelles tentatives.
+   */
+  const readAloudMistral = async (message: Message, responseId?: number) => {
+    if (!settings.mistralVoice) {
+      setPhase('idle');
+      setError('Aucune voix Mistral sélectionnée : choisissez une voix dans les Réglages, ou repassez au fournisseur « Navigateur ».');
+      if (voiceFlowRef.current) setShowResumeButton(true);
+      return;
+    }
+    const player = getAudioPlayer();
+    player.stop(); // arrête l'audio précédent avant d'en commencer un nouveau
+    stopSpeaking();
+    setSpeakingId(message.id);
+    setSubtitleText(message.content);
+    setWordCharIndex(null);
+    setIsAudioPlaying(false);
+    setAnalyser(null);
+    setTtsStatus('generating');
+    setError(null);
+    try {
+      const blob = await generateSpeech(message.content, settings.mistralVoice.id, 'en');
+      // Une réponse plus récente est arrivée pendant la génération : on abandonne.
+      if (!mountedRef.current || (responseId !== undefined && responseId !== responseIdRef.current)) return;
+      await player.play(blob, {
+        onPlay: () => {
+          setTtsStatus('playing');
+          setIsAudioPlaying(true);
+          setAnalyser(player.getAnalyser());
+        },
+        onEnded: () => {
+          // Fin NATURELLE de l'audio : seul événement qui planifie la reprise.
+          setTtsStatus('idle');
+          setIsAudioPlaying(false);
+          setAnalyser(null);
+          setSpeakingId(null);
+          setSubtitleText(null);
+          if (responseId !== undefined && responseId === responseIdRef.current) {
+            scheduleAutoResume(responseId);
+          }
+        },
+        onError: (msg) => {
+          setTtsStatus('error');
+          setIsAudioPlaying(false);
+          setAnalyser(null);
+          setSpeakingId(null);
+          setSubtitleText(null);
+          setPhase('idle');
+          setError(`${msg} Vous pouvez repasser au fournisseur « Navigateur » dans les Réglages.`);
+          if (voiceFlowRef.current) setShowResumeButton(true); // reprise MANUELLE uniquement
+        },
+      });
+    } catch (e) {
+      if (!mountedRef.current || (responseId !== undefined && responseId !== responseIdRef.current)) return;
+      setTtsStatus('error');
+      setIsAudioPlaying(false);
+      setSpeakingId(null);
+      setSubtitleText(null);
+      setPhase('idle');
+      setError(`${ttsErrorMessage(e)} Basculez sur le fournisseur « Navigateur » dans les Réglages pour continuer.`);
+      if (voiceFlowRef.current) setShowResumeButton(true);
+    }
   };
 
   const send = async (textOverride?: string, options?: { voiceFlow?: boolean }) => {
@@ -308,6 +399,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       clearResumeTimer();
       abort();
       stopSpeaking();
+      audioPlayerRef.current?.dispose();
+      audioPlayerRef.current = null;
     };
   }, [abort]);
 
@@ -407,7 +500,9 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   const statusLabel =
     micState === 'error'
       ? 'Erreur micro — réessayez ou utilisez le texte'
-      : phase === 'waitingForAI'
+      : ttsStatus === 'generating'
+        ? 'Génération audio Mistral…'
+        : phase === 'waitingForAI'
         ? "L'IA réfléchit"
         : phase === 'aiSpeaking'
           ? "L'IA parle, micro temporairement coupé"
@@ -463,6 +558,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
               text={subtitleText}
               wordCharIndex={wordCharIndex}
               isAudioPlaying={isAudioPlaying}
+              analyser={analyser}
+              realSignal={settings.ttsProvider === 'mistral' && ttsStatus === 'playing'}
               onStop={stopReading}
             />
           )}
