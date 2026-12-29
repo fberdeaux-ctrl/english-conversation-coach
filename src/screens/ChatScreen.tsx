@@ -32,6 +32,7 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   const [subtitleText, setSubtitleText] = useState<string | null>(null);
   const [wordCharIndex, setWordCharIndex] = useState<number | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const dictationBaseRef = useRef('');
 
@@ -80,12 +81,14 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   );
 
   const { micState, start, stop, abort, resetError } = useDictation({
-    onTranscript: (text) => {
-      // La transcription (intermédiaire puis finale) reste modifiable dans le
-      // champ de saisie : rien n'est envoyé sans clic sur « Envoyer ».
-      setInput(dictationBaseRef.current + text);
+    onTranscript: (finalText, interimText) => {
+      // Texte final cumulé (qui survit aux redémarrages) + intermédiaire
+      // affiché séparément. L'ensemble reste modifiable dans le champ :
+      // rien n'est envoyé sans clic sur « Envoyer ».
+      setInput(dictationBaseRef.current + finalText + interimText);
     },
     onError: (message) => setError(message),
+    onNotice: (message) => setNotice(message),
   });
 
   // Arrêt propre de la dictée et de la lecture à la destruction du composant
@@ -98,8 +101,10 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
   }, [abort]);
 
   const startDictation = () => {
-    dictationBaseRef.current = input.trim() ? `${input.trim()} ` : '';
+    // Préserve le préfixe éventuellement présent dans le champ de saisie.
+    dictationBaseRef.current = input.length > 0 && !input.endsWith(' ') ? `${input} ` : input;
     setError(null);
+    setNotice(null);
     resetError();
     start();
   };
@@ -118,7 +123,8 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       return;
     }
 
-    abort();
+    // Le mode continu reste actif après l'envoi : seul le clic sur
+    // « Arrêter » désactive l'écoute (voir useDictation).
     stopReading();
     const userMessage: Message = {
       id: crypto.randomUUID(),
@@ -216,6 +222,11 @@ export default function ChatScreen({ conversation, settings, onUpdate, onBack, o
       </header>
 
       {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
+      {notice && (
+        <div className="info-banner" role="status">
+          {notice}
+        </div>
+      )}
 
       <div className="chat-layout">
         <main className="chat-main">

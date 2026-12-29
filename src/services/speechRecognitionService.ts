@@ -11,17 +11,19 @@ interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
 
-interface SpeechRecognitionResultLike {
+export interface SpeechRecognitionResultLike {
   isFinal: boolean;
   0: SpeechRecognitionAlternativeLike;
 }
 
+export interface SpeechRecognitionResultsLike {
+  length: number;
+  [index: number]: SpeechRecognitionResultLike;
+}
+
 export interface SpeechRecognitionEventLike {
   resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike;
-  };
+  results: SpeechRecognitionResultsLike;
 }
 
 export interface SpeechRecognitionErrorEventLike {
@@ -58,9 +60,43 @@ export function createSpeechRecognition(): SpeechRecognitionLike | null {
   if (!Ctor) return null;
   const recognition = new Ctor();
   recognition.lang = 'en-US';
+  // Mode continu : la session reste ouverte pendant les hésitations et les
+  // pauses. Chrome peut malgré tout terminer la session (onend) après un
+  // silence : le hook useDictation gère la relance automatique.
+  recognition.continuous = true;
   recognition.interimResults = true;
-  recognition.continuous = false;
   return recognition;
+}
+
+export interface TranscriptUpdate {
+  finalText: string;
+  interimText: string;
+}
+
+/**
+ * Accumule la transcription d'une session de dictée, sans doublon ni perte :
+ * - seuls les résultats à partir de resultIndex sont traités (les résultats
+ *   déjà finalisés avant ne sont jamais recomptés) ;
+ * - les résultats finaux sont concaténés au texte final déjà obtenu ;
+ * - les résultats intermédiaires sont retournés séparément.
+ * Function pure, testable unitairement.
+ */
+export function accumulateTranscript(
+  previousFinal: string,
+  results: SpeechRecognitionResultsLike,
+  resultIndex: number,
+): TranscriptUpdate {
+  let finalText = previousFinal;
+  let interimText = '';
+  for (let i = resultIndex; i < results.length; i++) {
+    const result = results[i];
+    if (result.isFinal) {
+      finalText += result[0].transcript;
+    } else {
+      interimText += result[0].transcript;
+    }
+  }
+  return { finalText, interimText };
 }
 
 /** Traduit les codes d'erreur de la Web Speech API en messages clairs (FR). */

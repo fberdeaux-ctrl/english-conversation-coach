@@ -598,3 +598,30 @@ button:disabled {
   margin-top: 10px;
   cursor: pointer;
 }
+
+.info-banner {
+  background: #e8f0fe;
+  color: #1a4fc4;
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  margin: 12px 20px;
+  font-size: 14px;
+}
+
+.mic-live {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--color-error-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mic-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-error-text);
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}

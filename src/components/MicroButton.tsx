@@ -6,19 +6,20 @@ interface MicroButtonProps {
   onStop: () => void;
 }
 
-const STATE_LABELS: Record<MicState, string> = {
-  inactive: 'Dicter',
-  listening: 'Écoute… (cliquer pour terminer)',
-  processing: 'Traitement…',
-  error: 'Erreur micro',
-  unsupported: 'Dictée non disponible',
-};
-
+/**
+ * Bouton unique de dictée en mode continu : « 🎙️ Écouter » au repos,
+ * « ⏹️ Arrêter » pendant l'écoute. Seul le clic sur « Arrêter » désactive
+ * le mode continu (géré dans useDictation via shouldListenRef).
+ */
 export default function MicroButton({ state, onStart, onStop }: MicroButtonProps) {
   if (state === 'unsupported') {
     return (
       <div className="mic-wrapper">
-        <button className="mic-button mic-unsupported" disabled title="La reconnaissance vocale n'est pas supportée par ce navigateur. Utilisez le mode texte.">
+        <button
+          className="mic-button mic-unsupported"
+          disabled
+          title="La reconnaissance vocale n'est pas supportée par ce navigateur. Utilisez le mode texte."
+        >
           🎙️
         </button>
         <span className="mic-label">Dictée non supportée — mode texte</span>
@@ -27,20 +28,25 @@ export default function MicroButton({ state, onStart, onStop }: MicroButtonProps
   }
 
   const isListening = state === 'listening';
-  const isBusy = state === 'processing';
 
   return (
     <div className="mic-wrapper">
       <button
         className={`mic-button mic-${state}`}
         onClick={isListening ? onStop : onStart}
-        disabled={isBusy}
-        title={STATE_LABELS[state]}
-        aria-label={STATE_LABELS[state]}
+        disabled={state === 'processing'}
+        title={isListening ? 'Arrêter la dictée' : 'Démarrer la dictée en continu'}
+        aria-label={isListening ? 'Arrêter la dictée' : 'Démarrer la dictée en continu'}
       >
-        {isListening ? '⏹' : isBusy ? '⏳' : '🎙️'}
+        {isListening ? '⏹️' : '🎙️'}
       </button>
-      <span className="mic-label">{STATE_LABELS[state]}</span>
+      <span className="mic-label">{isListening ? 'Arrêter' : state === 'error' ? 'Réessayer' : 'Écouter'}</span>
+      {isListening && (
+        <span className="mic-live">
+          <span className="mic-live-dot" />
+          Écoute continue active
+        </span>
+      )}
     </div>
   );
 }

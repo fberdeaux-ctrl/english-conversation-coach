@@ -8,7 +8,9 @@ Application web personnelle d'apprentissage de l'anglais (niveau B1-B2) : conver
 
 **Phase 3 — voix :**
 
-- **Dictée vocale** (Web Speech API, `en-US`, résultats intermédiaires affichés en direct) : la transcription finale reste **modifiable** dans le champ de saisie et n'est envoyée qu'après clic sur « Envoyer ». États du micro : inactive, en écoute, traitement, erreur, non prise en charge. Erreurs gérées : micro refusé, absence de parole, réseau, reconnaissance indisponible. Arrêt propre de la reconnaissance (nouvel enregistrement, changement d'écran, destruction du composant). Le mode texte reste toujours disponible en repli.
+- **Dictée vocale en mode continu** (Web Speech API, `en-US`, `continuous = true`, résultats intermédiaires affichés en direct) : le micro reste actif pendant les hésitations et les pauses ; **seul le clic sur « ⏹️ Arrêter » désactive l'écoute**. Si Chrome termine malgré tout la session (`onend` après un silence), l'application la **relance automatiquement** (court délai, garde-fous anti-double-instance et anti-boucle, coupe-circuit après 5 relances en 10 s). Indicateur visible « Écoute continue active » et notice en cas de relance. La transcription finale est cumulée et **survit aux redémarrages** (résultats traités à partir de `resultIndex`, intermédiaire affiché séparément, préfixe du champ préservé) ; elle reste **modifiable** et n'est envoyée qu'après clic sur « Envoyer ». Erreurs gérées : micro refusé, absence de parole (non fatale), réseau, reconnaissance indisponible, `InvalidStateError`. Arrêt propre de la reconnaissance (arrêt volontaire, changement d'écran, destruction du composant). Le mode texte reste toujours disponible en repli.
+
+> **RISQUE CONNU — micro ouvert pendant la lecture de l'IA** : en mode continu, le micro reste actif après l'envoi d'un message. S'il capte la voix de l'IA pendant sa lecture audio, celle-ci peut être retranscrite dans le champ de saisie. Comportement assumé à ce stade (seul « Arrêter » coupe le micro) ; une pause automatique du micro pendant la lecture de l'IA est une évolution possible à valider.
 - **Lecture audio** (`speechSynthesis`) des réponses de l'IA : liste de toutes les voix anglaises (nom complet + langue) dans les Réglages, bouton « Tester la voix », voix par défaut **Microsoft Zira** si disponible sinon **Google US English**, vitesse réglable (0,9 par défaut), annulation de la lecture précédente lors d'une nouvelle lecture. Mémorisation de la voix (voiceURI, name, lang) et actualisation sur `voiceschanged`.
 - **Sous-titres anglais** : la réponse en cours de lecture est affichée et sa bulle est mise en évidence. Surbrillance **mot par mot uniquement si les événements `boundary` sont réellement émis** par le navigateur ; sinon le sous-titre complet reste affiché pendant toute la lecture. Les corrections restent visibles à l'écran mais ne sont **jamais lues automatiquement**.
 - **Visualiseur d'onde** : animation type égaliseur pendant la lecture, démarrée par `onstart` et arrêtée par `onend`/`onerror`.
@@ -68,7 +70,7 @@ src/
 
 - **Spike API (exécuté)** : POST + preflight OPTIONS validés (CORS ouvert, appel direct navigateur viable).
 - **Spike JSON structuré (exécuté)** : cas erreur et cas correct conformes au schéma.
-- **Tests unitaires — 22 tests (`npm test`)** : parsing JSON structuré et replis, redemande de correction, export sans clé API, migration des réglages Phase 2→3 (défauts 0,9 / autoSpeak / voix), sélection de la voix par défaut (Zira → Google US English → première voix), calcul de surbrillance mot à mot (`getWordSpan`).
+- **Tests unitaires — 27 tests (`npm test`)** : parsing JSON structuré et replis, redemande de correction, export sans clé API, migration des réglages Phase 2→3 (défauts 0,9 / autoSpeak / voix), sélection de la voix par défaut (Zira → Google US English → première voix), calcul de surbrillance mot à mot (`getWordSpan`), accumulation de transcription sans doublon à travers les redémarrages (`accumulateTranscript`, `resultIndex`), messages d'erreur micro.
 - **Typecheck strict + build de production** : `npm run build`.
 - **Diagnostic navigateur (exécuté par l'utilisateur)** : SpeechRecognition disponible, micro OK, speechSynthesis audible, 6 voix anglaises (Microsoft Mark/Zira/David, Google US English, 2× Google UK English).
 
@@ -78,12 +80,16 @@ src/
 
 À exécuter dans Chrome ou Edge desktop, avec `npm run dev` :
 
-- [ ] **Micro autorisé** : clic sur 🎙️ → état « Écoute… », le navigateur demande la permission micro.
-- [ ] **Micro refusé** : refuser la permission → message d'erreur clair en français, mode texte toujours utilisable.
-- [ ] **Dictée** : parler en anglais → le texte intermédiaire s'affiche pendant que vous parlez, puis le texte final reste dans le champ.
-- [ ] **Modification de la transcription** : corriger le texte dicté au clavier avant l'envoi.
+- [ ] **Micro autorisé** : clic sur 🎙️ Écouter → indicateur « Écoute continue active », le navigateur demande la permission micro.
+- [ ] **Micro refusé** : refuser la permission → message d'erreur clair en français, pas de redémarrage, mode texte toujours utilisable.
+- [ ] **Hésitations de 5 à 10 s** : le micro reste actif, l'indicateur « Écoute continue active » reste visible.
+- [ ] **Silence de 30 s** : le mode continu reste activé ; si le navigateur termine la session, une notice « relance automatique… » apparaît et l'écoute reprend seule.
+- [ ] **Clic sur « Arrêter »** : le micro reste arrêté, aucun redémarrage spontané, l'indicateur disparaît.
+- [ ] **Cycles écoute/arrêt répétés** : aucune double instance, aucun doublon de transcription.
+- [ ] **Dictée** : parler en anglais → le texte intermédiaire s'affiche pendant que vous parlez, puis le texte final s'accumule sans doublon après une relance.
+- [ ] **Modification de la transcription** : corriger le texte dicté au clavier avant l'envoi ; la modification est conservée.
 - [ ] **Envoi** : le message n'est envoyé qu'après clic sur « Envoyer » (ou Entrée).
-- [ ] **États micro** : inactive / en écoute / traitement / erreur / non supporté (tester ce dernier dans Firefox).
+- [ ] **Quitter l'écran** : changer d'écran pendant l'écoute → la reconnaissance est libérée (plus aucun redémarrage).
 - [ ] **Choix de la voix** : Réglages → les 6 voix anglaises s'affichent avec nom complet et langue ; Zira est sélectionnée par défaut.
 - [ ] **Tester la voix** : le bouton fait lire une phrase avec la voix sélectionnée et la vitesse courante.
 - [ ] **Vitesse** : déplacer le curseur (0,5–2) puis tester la voix → le débit change ; la valeur est conservée après rechargement.
@@ -103,6 +109,9 @@ src/
 - **Surbrillance mot par mot conditionnelle** : les événements `boundary` varient selon navigateurs/OS ; le repli est le sous-titre complet.
 - **Genre des voix non garanti par l'API** : d'où le bouton « Tester la voix » et le choix manuel.
 - **Dictée dépendante du réseau** sur Chrome (reconnaissance côté serveur de Google) ; non supportée sur Firefox (repli texte).
+- **Risque de capture de la voix de l'IA** en mode continu (voir encadré ci-dessus) : le micro reste ouvert pendant la lecture audio des réponses.
+- **Relances automatiques plafonnées** : après 5 interruptions en 10 s, le mode continu se coupe avec un message (protection anti-boucle) ; l'utilisateur relance manuellement.
+- Pendant l'écoute, toute frappe au clavier dans le champ peut être écrasée par la transcription en cours (le texte dicté est reconstruit à chaque résultat).
 - Pas de streaming des réponses, pas d'import JSON, pas de thèmes de conversation, mobile non optimisé.
 - Historique API limité aux 20 derniers messages ; une seule erreur corrigée par message (choix pédagogique).
 - La dictée écrase le contenu du champ pendant l'écoute (le texte de base est préservé en préfixe).
